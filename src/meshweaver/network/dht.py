@@ -45,7 +45,7 @@ def validate_node_id(node_id: NodeID) -> NodeID:
     """Validate a MeshWeaver string node ID or 160-bit integer ID.
 
     Valid representations:
-    - Non-empty string without leading/trailing whitespace-only content.
+    - Non-empty string with non-whitespace content.
     - Integer in the inclusive 160-bit range [0, 2**160 - 1].
     """
     if isinstance(node_id, bool) or node_id is None:
@@ -63,9 +63,7 @@ def validate_node_id(node_id: NodeID) -> NodeID:
             raise InvalidNodeIDError("string node_id must not be empty or whitespace")
         return node_id
 
-    raise InvalidNodeIDError(
-        f"unsupported node_id type: {type(node_id).__name__}"
-    )
+    raise InvalidNodeIDError(f"unsupported node_id type: {type(node_id).__name__}")
 
 
 def canonical_node_key(node_id: NodeID) -> str:
