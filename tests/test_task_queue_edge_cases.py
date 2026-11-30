@@ -117,3 +117,34 @@ def test_completed_task_remains_retrievable() -> None:
         assert queue.get_task(task.task_id) is task
 
     asyncio.run(run_test())
+
+def test_queue_instances_do_not_share_state() -> None:
+    async def run_test() -> None:
+        queue_one = TaskQueue()
+        queue_two = TaskQueue()
+        task = Task("compute", {"value": 10})
+
+        await queue_one.enqueue(task)
+
+        assert queue_one.size() == 1
+        assert queue_two.size() == 0
+        assert queue_two.get_task(task.task_id) is None
+
+    asyncio.run(run_test())
+
+def test_enqueue_rejects_empty_task_id() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task = Task("compute", {"value": 10})
+        task.task_id = ""
+
+        try:
+            await queue.enqueue(task)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Empty task ID should be rejected")
+
+        assert queue.size() == 0
+
+    asyncio.run(run_test())
