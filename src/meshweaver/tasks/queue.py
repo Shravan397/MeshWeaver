@@ -17,6 +17,9 @@ class TaskQueue:
         """Add a task to the pending queue."""
         if not isinstance(task, Task):
             raise TypeError("Only Task instances can be enqueued")
+    
+        if not isinstance(task.task_id, str) or not task.task_id.strip():
+            raise ValueError("Task ID must be a non-empty string")
 
         if task.task_id in self._tasks:
             raise ValueError(f"Task already exists: {task.task_id}")
