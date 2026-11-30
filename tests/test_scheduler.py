@@ -62,3 +62,219 @@ def test_rejects_invalid_cpu_values():
 
 def test_returns_none_for_empty_peer_list():
     assert select_best_peer([]) is None
+
+
+def test_prefers_more_available_ram_when_cpu_is_equal():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 500,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 2000,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-2"
+
+
+def test_rejects_negative_ram():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 10,
+            "ram_available_mb": -100,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 500,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-2"
+
+
+def test_handles_missing_ram():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 10,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 1000,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-1"
+
+
+def test_rejects_invalid_ram_values():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 10,
+            "ram_available_mb": math.nan,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 15,
+            "ram_available_mb": True,
+        },
+        {
+            "node_id": "node-3",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 500,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-3"
+
+
+def test_returns_none_when_all_peers_are_invalid():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 101,
+            "ram_available_mb": 1000,
+        },
+        {
+            "node_id": "node-2",
+            "status": "inactive",
+            "cpu_percent": 10,
+            "ram_available_mb": 1000,
+        },
+    ]
+
+    assert select_best_peer(peers) is None
+
+
+def test_selection_does_not_modify_peer_data():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 500,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 1000,
+        },
+    ]
+
+    original = [peer.copy() for peer in peers]
+
+    select_best_peer(peers)
+
+    assert peers == original
+
+
+def test_selection_is_deterministic():
+    peers = [
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 1000,
+        },
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 1000,
+        },
+    ]
+
+    first = select_best_peer(peers)
+    second = select_best_peer(peers)
+
+    assert first["node_id"] == second["node_id"]
+
+
+def test_rejects_infinite_cpu():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": math.inf,
+            "ram_available_mb": 1000,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 30,
+            "ram_available_mb": 500,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-2"
+
+
+def test_rejects_infinite_ram():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 10,
+            "ram_available_mb": math.inf,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 500,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-2"
+
+
+def test_deterministic_tie_uses_node_id():
+    peers = [
+        {
+            "node_id": "node-z",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 1000,
+        },
+        {
+            "node_id": "node-a",
+            "status": "active",
+            "cpu_percent": 20,
+            "ram_available_mb": 1000,
+        },
+    ]
+
+    result = select_best_peer(peers)
+
+    assert result["node_id"] == "node-a"
