@@ -1,4 +1,4 @@
-﻿"""Unit tests for the Kademlia DHT routing, registry sync, and lookup."""
+"""Unit tests for the Kademlia DHT routing, registry sync, and lookup."""
 
 from __future__ import annotations
 
@@ -517,7 +517,7 @@ def test_distributed_lookup_prevents_duplicate_peer_queries() -> None:
 
 
 def test_distributed_lookup_stops_when_no_closer_peers_found() -> None:
-    """41. Lookup terminates early when remote peers return no closer nodes."""
+    """41. Lookup queries all closest K candidates before terminating."""
     dht = KademliaDHT(local_node_id=0, k=2, alpha=1)
     dht.register_or_update_peer(make_peer(10, port=9010))
     dht.register_or_update_peer(make_peer(11, port=9011))
@@ -531,9 +531,28 @@ def test_distributed_lookup_stops_when_no_closer_peers_found() -> None:
 
     result = asyncio.run(dht.lookup_peers(target_id=10, count=2, query_fn=mock_query))
 
-    assert queried_calls == [10]
-    assert result.iterations == 1
+    assert queried_calls == [10, 11]
+    assert result.iterations == 2
     assert [p.node_id for p in result.peers] == [10, 11]
+
+
+def test_distributed_lookup_queries_all_k_candidates_with_k4_alpha3() -> None:
+    """Lookup with K=4 and alpha=3 queries all 4 closest peers."""
+    dht = KademliaDHT(local_node_id=0, k=4, alpha=3)
+    for nid in (16, 17, 18, 19, 24):
+        dht.register_or_update_peer(make_peer(nid, port=9000 + nid))
+
+    queried_calls: list[object] = []
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        queried_calls.append(peer.node_id)
+        return []
+
+    result = asyncio.run(dht.lookup_peers(target_id=16, count=4, query_fn=mock_query))
+
+    assert queried_calls == [16, 17, 18, 19]
+    assert result.iterations == 2
+    assert [p.node_id for p in result.peers] == [16, 17, 18, 19]
 
 
 def test_distributed_lookup_respects_max_iterations_guard() -> None:
@@ -552,4 +571,3 @@ def test_distributed_lookup_respects_max_iterations_guard() -> None:
 
     assert result.iterations == 3
     assert len(result.queried_peer_ids) == 3
-

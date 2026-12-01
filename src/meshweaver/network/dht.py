@@ -1,4 +1,4 @@
-﻿"""Kademlia Distributed Hash Table (DHT) routing, registry sync, and lookup."""
+"""Kademlia Distributed Hash Table (DHT) routing, registry sync, and lookup."""
 
 from __future__ import annotations
 
@@ -444,11 +444,11 @@ class KademliaDHT:
         try:
             record = coerce_peer_record(peer)
         except (
-                MalformedPeerError,
-                InvalidNodeIDError,
-                ValueError,
-                TypeError,
-            ) as exc:
+            MalformedPeerError,
+            InvalidNodeIDError,
+            ValueError,
+            TypeError,
+        ) as exc:
             logger.debug("Ignoring malformed peer record: %s", exc)
             return False
 
@@ -585,7 +585,8 @@ class KademliaDHT:
         async ``query_fn`` transport callback is configured, iteratively queries
         up to ``alpha`` unqueried closest peers per round, merges valid newly
         discovered peers into the routing table and registry, and terminates
-        when no closer peers are found or ``max_iterations`` is reached.
+        once all closest ``k`` candidates have been queried or ``max_iterations``
+        is reached.
 
         If no network query callback is supplied (because ``protocol.py`` does
         not yet define DHT FIND_NODE/NODES messages), returns the local routing
@@ -596,9 +597,7 @@ class KademliaDHT:
         if isinstance(k_limit, bool) or not isinstance(k_limit, int) or k_limit < 0:
             raise ValueError("count must be a non-negative integer")
 
-        iter_limit = (
-            self.max_iterations if max_iterations is None else max_iterations
-        )
+        iter_limit = self.max_iterations if max_iterations is None else max_iterations
         if (
             isinstance(iter_limit, bool)
             or not isinstance(iter_limit, int)
@@ -643,10 +642,6 @@ class KademliaDHT:
             )
             return ordered[:k_limit]
 
-        best_distances = [
-            target_int ^ node_id_to_int(p.node_id) for p in _sorted_shortlist()
-        ]
-
         while iterations < iter_limit:
             unqueried = [
                 peer
@@ -687,13 +682,6 @@ class KademliaDHT:
                     shortlist[disc_key] = discovered
                     self.register_or_update_peer(discovered, sync_registry=True)
 
-            new_best_distances = [
-                target_int ^ node_id_to_int(p.node_id) for p in _sorted_shortlist()
-            ]
-            if new_best_distances == best_distances:
-                break
-            best_distances = new_best_distances
-
         return LookupResult(
             target_id=target_id,
             peers=_sorted_shortlist(),
@@ -703,5 +691,3 @@ class KademliaDHT:
             iterations=iterations,
             network_queried=True,
         )
-
-
