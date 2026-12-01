@@ -27,7 +27,6 @@ except ImportError:  # pragma: no cover - exercised by CLI setup
 
 MULTICAST_GROUP = "239.255.42.99"
 DISCOVERY_PORT = 37020
-BASE_TCP_PORT = 41000
 DISCOVERY_INTERVAL = 0.35
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 
@@ -120,11 +119,11 @@ class _NodeTCPServer(socketserver.ThreadingTCPServer):
 
 def _node_process(
     node_id: str,
-    tcp_port: int,
     stop_event: Any,
     event_queue: Any,
 ) -> None:
-    server = _NodeTCPServer(("127.0.0.1", tcp_port), _PeerRequestHandler)
+    server = _NodeTCPServer(("127.0.0.1", 0), _PeerRequestHandler)
+    tcp_port = server.server_address[1]
     server.node_id = node_id
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
@@ -249,7 +248,7 @@ def run_audit(node_count: int = 10, timeout_seconds: float = 20.0) -> int:
             discovered[node_id] = {}
             process = context.Process(
                 target=_node_process,
-                args=(node_id, BASE_TCP_PORT + index, stop_event, event_queue),
+               args=(node_id, stop_event, event_queue),
                 name=node_id,
             )
             process.start()
