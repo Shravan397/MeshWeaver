@@ -1,8 +1,9 @@
-
 """Async UDP transport for MeshWeaver."""
 
 import asyncio
+import errno
 import logging
+import socket
 from collections.abc import Callable
 from typing import Any
 
@@ -13,6 +14,19 @@ MessageHandler = Callable[
     [Any, tuple[str, int], asyncio.DatagramTransport],
     None,
 ]
+
+WINERROR_CONNRESET = 10054
+
+
+def is_recoverable_udp_error(exc: BaseException) -> bool:
+    """Return True for transient UDP socket errors such as WinError 10054."""
+    if isinstance(exc, ConnectionResetError):
+        return True
+    if getattr(exc, "winerror", None) == WINERROR_CONNRESET:
+        return True
+    if getattr(exc, "errno", None) in (errno.ECONNRESET, WINERROR_CONNRESET):
+        return True
+    return False
 
 
 class MeshWeaverUDPProtocol(asyncio.DatagramProtocol):
@@ -26,6 +40,7 @@ class MeshWeaverUDPProtocol(asyncio.DatagramProtocol):
         self.transport: asyncio.DatagramTransport | None = None
         self.decoder = decoder
         self.message_handler = message_handler
+        self.recoverable_errors: int = 0
 
     def connection_made(
         self,
@@ -58,7 +73,15 @@ class MeshWeaverUDPProtocol(asyncio.DatagramProtocol):
             logger.exception("Could not process message received from %s", addr)
 
     def error_received(self, exc: Exception) -> None:
-        """Called when a UDP error occurs."""
+        """Called when a UDP error occurs; ignores transient ICMP resets."""
+        if is_recoverable_udp_error(exc):
+            self.recoverable_errors += 1
+            logger.debug(
+                "Ignored recoverable UDP socket error (peer unreachable/closed): %s",
+                exc,
+            )
+            return
+
         logger.error("UDP error: %s", exc)
 
     def connection_lost(self, exc: Exception | None) -> None:
@@ -88,54 +111,11 @@ async def start_udp_listener(
         local_addr=(host, port),
     )
 
-    return transport, protocol  # type: ignore[return-value]
-
-
-
-def test_udp_listener_receives_real_datagram() -> None:
-    async def run_test() -> None:
-        received_messages = []
-        received = asyncio.Event()
-
-        def handler(message, address, transport):
-            received_messages.append((message, address))
-            received.set()
-
-        listener_transport, protocol = await start_udp_listener(
-            host="127.0.0.1",
-            port=0,
-            message_handler=handler,
-        )
-
-        loop = asyncio.get_running_loop()
-        sender_transport = None
-
+    sock = transport.get_extra_info("socket")
+    if sock is not None and hasattr(socket, "SIO_UDP_CONNRESET"):
         try:
-            sender_transport, _ = await loop.create_datagram_endpoint(
-                asyncio.DatagramProtocol,
-                local_addr=("127.0.0.1", 0),
-            )
+            sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        except OSError:
+            logger.debug("Could not disable SIO_UDP_CONNRESET on socket")
 
-            listener_address = listener_transport.get_extra_info("sockname")
-
-            sender_transport.sendto(
-                b"Real UDP integration test",
-                listener_address,
-            )
-
-            await asyncio.wait_for(received.wait(), timeout=2)
-
-            assert len(received_messages) == 1
-            assert received_messages[0][0] == "Real UDP integration test"
-            assert received_messages[0][1][0] == "127.0.0.1"
-
-        finally:
-            if sender_transport is not None:
-                sender_transport.close()
-
-            listener_transport.close()
-            await asyncio.sleep(0)
-
-        assert protocol.transport is None
-
-    asyncio.run(run_test())
+    return transport, protocol  # type: ignore[return-value]

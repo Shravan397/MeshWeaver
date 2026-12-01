@@ -1,4 +1,3 @@
-
 """Task model and execution status lifecycle."""
 
 from dataclasses import dataclass, field
@@ -23,10 +22,7 @@ class Task:
 
     task_type: str
     payload: dict[str, Any]
-    task_id: str = field(
-        default_factory=lambda: str(uuid4()),
-        init=False,
-    )
+    task_id: str = field(default_factory=lambda: str(uuid4()), init=False)
     status: TaskStatus = field(default=TaskStatus.PENDING, init=False)
     created_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc),
@@ -55,3 +51,9 @@ class Task:
             )
 
         self.status = new_status
+
+    def reset_for_retry(self) -> None:
+        """Return a running task to PENDING without changing its identity."""
+        if self.status != TaskStatus.RUNNING:
+            raise ValueError("Only RUNNING tasks can be reset for retry")
+        self.status = TaskStatus.PENDING
