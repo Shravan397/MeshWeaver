@@ -369,3 +369,188 @@ def test_closest_peers_never_returns_local_node() -> None:
     results = table.get_closest_peers(target_id=10, count=5)
     assert all(p.node_id != 10 for p in results)
     assert [p.node_id for p in results] == [11, 8]
+
+
+import asyncio
+
+from meshweaver.network.dht import KademliaDHT
+from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
+
+
+def test_kademlia_dht_initialization_and_registry_sync() -> None:
+    """1. KademliaDHT initializes with valid node ID and syncs active registry peers."""
+    registry = PeerRegistry()
+    registry.register_peer("peer-1", "127.0.0.1", 9001, status=PeerStatus.ACTIVE)
+    registry.register_peer("peer-2", "127.0.0.1", 9002, status=PeerStatus.INACTIVE)
+
+    dht = KademliaDHT(local_node_id="node-local", registry=registry)
+    assert dht.local_node_id == "node-local"
+    assert dht.routing_table.find_peer("peer-1") is not None
+    assert dht.routing_table.find_peer("peer-2") is None
+
+
+def test_kademlia_dht_handles_full_bucket_without_losing_existing_peers() -> None:
+    """6. Full bucket preserves existing peers when a new peer arrives."""
+    dht = KademliaDHT(local_node_id=0, k=2)
+    assert dht.register_or_update_peer(make_peer(4, port=9004)) is True
+    assert dht.register_or_update_peer(make_peer(5, port=9005)) is True
+    assert dht.register_or_update_peer(make_peer(6, port=9006)) is False
+    assert dht.routing_table.find_peer(4) is not None
+    assert dht.routing_table.find_peer(5) is not None
+    assert dht.routing_table.find_peer(6) is None
+
+
+def test_kademlia_dht_remove_inactive_peer() -> None:
+    """7. Removing an inactive peer removes it from routing table and registry."""
+    registry = PeerRegistry()
+    dht = KademliaDHT(local_node_id=0, registry=registry)
+    dht.register_or_update_peer(make_peer("peer-x", port=9010))
+
+    assert dht.remove_peer("peer-x", remove_from_registry=True) is True
+    assert dht.routing_table.find_peer("peer-x") is None
+    assert registry.get_peer("peer-x") is None
+
+
+def test_distributed_lookup_empty_routing_table() -> None:
+    """8. Distributed lookup on an empty routing table returns empty result safely."""
+    dht = KademliaDHT(local_node_id=0)
+    result = asyncio.run(dht.lookup_peers(target_id=42))
+    assert result.peers == []
+    assert result.network_queried is False
+
+
+def test_distributed_lookup_discovers_and_stores_closer_peers() -> None:
+    """9, 10 & 11. Iterative lookup discovers remote peers, adds to routing table, and orders by distance."""
+    registry = PeerRegistry()
+    dht = KademliaDHT(local_node_id=0, registry=registry, k=4, alpha=2)
+    dht.register_or_update_peer(make_peer(8, port=9008))
+
+    remote_graph: dict[int, list[PeerRecord]] = {
+        8: [make_peer(11, port=9011), make_peer(14, port=9014)],
+        11: [make_peer(10, port=9010)],
+        14: [],
+        10: [],
+    }
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        return remote_graph.get(peer.node_id, [])  # type: ignore[arg-type]
+
+    result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))
+
+    assert result.network_queried is True
+    assert [p.node_id for p in result.peers] == [10, 11, 8, 14]
+    assert result.discovered_count == 3
+    assert dht.routing_table.find_peer(10) is not None
+    assert dht.routing_table.find_peer(11) is not None
+
+
+def test_distributed_lookup_handles_unavailable_peer_and_continues() -> None:
+    """12 & 18. Unavailable peer fails gracefully without stopping lookup across healthy peers."""
+    dht = KademliaDHT(local_node_id=0, k=4, alpha=2)
+    dht.register_or_update_peer(make_peer(8, port=9008))
+    dht.register_or_update_peer(make_peer(9, port=9009))
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        if peer.node_id == 8:
+            raise ConnectionRefusedError("peer 8 unreachable")
+        if peer.node_id == 9:
+            return [make_peer(10, port=9010)]
+        return []
+
+    result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))
+
+    assert 8 in result.failed_peer_ids
+    assert [p.node_id for p in result.peers] == [10, 8, 9]
+
+
+def test_distributed_lookup_handles_timeouts() -> None:
+    """13. Connection timeouts on slow peers do not crash lookup."""
+    dht = KademliaDHT(local_node_id=0, k=4, alpha=2, lookup_timeout=0.02)
+    dht.register_or_update_peer(make_peer(8, port=9008))
+    dht.register_or_update_peer(make_peer(9, port=9009))
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        if peer.node_id == 8:
+            await asyncio.sleep(0.2)
+            return [make_peer(15, port=9015)]
+        return [make_peer(10, port=9010)]
+
+    result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))
+
+    assert 8 in result.failed_peer_ids
+    assert [p.node_id for p in result.peers] == [10, 8, 9]
+
+
+def test_distributed_lookup_ignores_malformed_responses() -> None:
+    """14. Malformed peer entries or non-iterable payloads are safely ignored."""
+    dht = KademliaDHT(local_node_id=0, k=4, alpha=2)
+    dht.register_or_update_peer(make_peer(8, port=9008))
+    dht.register_or_update_peer(make_peer(9, port=9009))
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> object:
+        if peer.node_id == 8:
+            return "not-a-valid-peer-list"
+        return [
+            {"node_id": "", "host": "127.0.0.1", "port": 9099},
+            {"node_id": 10, "host": "127.0.0.1", "port": 9010},
+        ]
+
+    result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))  # type: ignore[arg-type]
+
+    assert 8 in result.failed_peer_ids
+    assert [p.node_id for p in result.peers] == [10, 8, 9]
+
+
+def test_distributed_lookup_prevents_duplicate_peer_queries() -> None:
+    """15. Each peer is queried at most once even if returned repeatedly."""
+    dht = KademliaDHT(local_node_id=0, k=4, alpha=2)
+    dht.register_or_update_peer(make_peer(8, port=9008))
+
+    queried_calls: list[object] = []
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        queried_calls.append(peer.node_id)
+        return [make_peer(8, port=9008), make_peer(9, port=9009)]
+
+    result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))
+
+    assert queried_calls == [8, 9]
+    assert len(result.queried_peer_ids) == 2
+
+
+def test_distributed_lookup_stops_when_no_closer_peers_found() -> None:
+    """16. Lookup terminates early when remote peers return no closer nodes."""
+    dht = KademliaDHT(local_node_id=0, k=2, alpha=1)
+    dht.register_or_update_peer(make_peer(10, port=9010))
+    dht.register_or_update_peer(make_peer(11, port=9011))
+    dht.register_or_update_peer(make_peer(15, port=9015))
+
+    queried_calls: list[object] = []
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        queried_calls.append(peer.node_id)
+        return [make_peer(14, port=9014)]
+
+    result = asyncio.run(dht.lookup_peers(target_id=10, count=2, query_fn=mock_query))
+
+    assert queried_calls == [10]
+    assert result.iterations == 1
+    assert [p.node_id for p in result.peers] == [10, 11]
+
+
+def test_distributed_lookup_respects_max_iterations_guard() -> None:
+    """17. Lookup stops at max_iterations and never loops infinitely."""
+    dht = KademliaDHT(local_node_id=0, k=20, alpha=1, max_iterations=3)
+    dht.register_or_update_peer(make_peer(100, port=9100))
+
+    counter = 100
+
+    async def mock_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+        nonlocal counter
+        counter -= 1
+        return [make_peer(counter, port=9000 + counter)]
+
+    result = asyncio.run(dht.lookup_peers(target_id=1, query_fn=mock_query))
+
+    assert result.iterations == 3
+    assert len(result.queried_peer_ids) == 3
