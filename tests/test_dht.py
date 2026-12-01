@@ -489,14 +489,14 @@ def test_distributed_lookup_ignores_malformed_responses() -> None:
             return "not-a-valid-peer-list"
         return [
             {"node_id": "", "host": "127.0.0.1", "port": 9099},
-            {"node_id": "peer-10", "host": "127.0.0.1", "port": 9010},
+            make_peer(10, port=9010),
         ]
 
     result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))  # type: ignore[arg-type]
 
     assert 8 in result.failed_peer_ids
-    assert {p.node_id for p in result.peers} == {"peer-10", 8, 9}
-    assert dht.routing_table.find_peer("peer-10") is not None
+    assert [p.node_id for p in result.peers] == [10, 8, 9]
+    assert dht.routing_table.find_peer(10) is not None
 
 
 def test_distributed_lookup_prevents_duplicate_peer_queries() -> None:
@@ -552,3 +552,4 @@ def test_distributed_lookup_respects_max_iterations_guard() -> None:
 
     assert result.iterations == 3
     assert len(result.queried_peer_ids) == 3
+

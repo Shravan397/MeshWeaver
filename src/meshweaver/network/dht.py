@@ -443,7 +443,7 @@ class KademliaDHT:
         """
         try:
             record = coerce_peer_record(peer)
-        except MalformedPeerError as exc:
+        except (MalformedPeerError, InvalidNodeIDError, ValueError, TypeError) as exc:
             logger.debug("Ignoring malformed peer record: %s", exc)
             return False
 
@@ -546,7 +546,7 @@ class KademliaDHT:
         for item in raw_results:
             try:
                 candidate = coerce_peer_record(item)
-            except MalformedPeerError as exc:
+            except (MalformedPeerError, InvalidNodeIDError, ValueError, TypeError) as exc:
                 logger.debug(
                     "Ignoring malformed peer entry from %s: %s",
                     peer.node_id,
@@ -693,3 +693,4 @@ class KademliaDHT:
             iterations=iterations,
             network_queried=True,
         )
+
