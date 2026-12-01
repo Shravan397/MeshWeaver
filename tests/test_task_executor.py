@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
+from meshweaver.config import NodeConfig
 from meshweaver.network.discovery import PeerDiscovery
 from meshweaver.network.heartbeat import HeartbeatManager
 from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
@@ -381,5 +383,37 @@ def test_two_nodes_exchange_heartbeat_cpu_and_execute_task_over_udp() -> None:
             trans_a.close()
             trans_b.close()
             await asyncio.sleep(0)
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_uses_configured_heartbeat_timeout() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9105,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+            last_seen=time.time() - 20,
+        )
+
+        transport = DummyTransport()
+        config = NodeConfig(heartbeat_timeout_seconds=30)
+        executor = TaskExecutor(
+            "node-coord",
+            transport,
+            registry,
+            config=config,
+        )
+
+        task = await executor.submit_task("echo", {"msg": "hello"})
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "node-worker"
+        assert task.status == TaskStatus.RUNNING
 
     asyncio.run(run_test())
