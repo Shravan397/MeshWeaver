@@ -1,17 +1,21 @@
 """Select the best peer for executing a task."""
 
+import time
 from collections.abc import Iterable, Mapping
 from math import isfinite
 from typing import Any
+
+from meshweaver.config import NodeConfig
 
 
 def select_best_peer(
     peers: Iterable[Mapping[str, Any]],
     local_node_id: str | None = None,
+    config: NodeConfig | None = None,
 ) -> Mapping[str, Any] | None:
-    """Return the best active peer using CPU and available RAM.
+    """Return the best fresh, active peer using CPU and available RAM.
 
-    Peers with invalid CPU or explicitly invalid RAM are rejected.
+    Peers with missing, invalid, or stale timestamps are rejected.
     Missing RAM metrics are tolerated because tasks currently have
     no declared memory requirement.
 
@@ -21,8 +25,13 @@ def select_best_peer(
         3. Lexicographically smallest node ID for deterministic ties.
 
     The local node is excluded when local_node_id is provided.
+    The heartbeat timeout comes from NodeConfig.
     Returns None when no suitable peer is available.
     """
+    node_config = config if config is not None else NodeConfig()
+    now = time.time()
+    timeout = node_config.heartbeat_timeout_seconds
+
     eligible_peers: list[tuple[float, float, str, Mapping[str, Any]]] = []
 
     for peer in peers:
@@ -30,6 +39,7 @@ def select_best_peer(
         status = peer.get("status")
         cpu = peer.get("cpu_percent")
         ram = peer.get("ram_available_mb")
+        last_seen = peer.get("last_seen")
 
         if not isinstance(node_id, str) or not node_id.strip():
             continue
@@ -38,6 +48,17 @@ def select_best_peer(
             continue
 
         if status != "active":
+            continue
+
+        if (
+            isinstance(last_seen, bool)
+            or not isinstance(last_seen, (int, float))
+            or not isfinite(last_seen)
+        ):
+            continue
+
+        age = now - last_seen
+        if age < 0 or age > timeout:
             continue
 
         if isinstance(cpu, bool) or not isinstance(cpu, (int, float)):
