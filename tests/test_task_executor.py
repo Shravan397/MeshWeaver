@@ -1,3 +1,4 @@
+
 """Unit and two-node UDP integration tests for TaskExecutor."""
 
 from __future__ import annotations
@@ -28,6 +29,13 @@ class DummyTransport:
         self.sent.append((data, addr))
 
 
+class FailingTransport:
+    """Transport that simulates a network send failure."""
+
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> None:
+        raise OSError("Simulated UDP send failure")
+
+
 def test_dispatch_selects_lowest_cpu_peer_and_completes_on_result() -> None:
     async def run_test() -> None:
         registry = PeerRegistry()
@@ -56,12 +64,14 @@ def test_dispatch_selects_lowest_cpu_peer_and_completes_on_result() -> None:
         assign_msg = decode_message(raw_packet)
         assert assign_msg.type == MessageType.TASK_ASSIGN
         assert assign_msg.payload["task_id"] == task.task_id
+        assert assign_msg.payload["assignment_attempt"] == 1
 
         result_msg = Message(
             type=MessageType.TASK_RESULT,
             sender_id="node-idle",
             payload={
                 "task_id": task.task_id,
+                "assignment_attempt": 1,
                 "status": TaskStatus.COMPLETED.value,
                 "output": {"sum": 60},
             },
@@ -70,10 +80,13 @@ def test_dispatch_selects_lowest_cpu_peer_and_completes_on_result() -> None:
         assert task.status == TaskStatus.COMPLETED
         assert executor.get_result(task.task_id)["output"] == {"sum": 60}
 
+        # A duplicate result must not complete or overwrite the task again.
+        assert executor.handle_result_message(result_msg) is False
+
     asyncio.run(run_test())
 
 
-def test_requeue_orphaned_tasks_when_worker_becomes_inactive() -> None:
+def test_requeue_orphaned_tasks_preserves_id_and_is_idempotent() -> None:
     async def run_test() -> None:
         registry = PeerRegistry()
         registry.register_peer(
@@ -89,13 +102,152 @@ def test_requeue_orphaned_tasks_when_worker_becomes_inactive() -> None:
         registry.update_peer("node-worker", status=PeerStatus.INACTIVE)
         requeued_ids = await executor.requeue_orphaned_tasks()
 
-        assert len(requeued_ids) == 1
-        assert original.status == TaskStatus.FAILED
+        assert requeued_ids == [original.task_id]
+        assert original.status == TaskStatus.PENDING
         assert executor.task_queue.size() == 1
-        retry_task = executor.task_queue.get_task(requeued_ids[0])
-        assert retry_task is not None
-        assert retry_task.status == TaskStatus.PENDING
+
+        retry_task = executor.task_queue.get_task(original.task_id)
+        assert retry_task is original
+        assert retry_task.task_id == original.task_id
         assert retry_task.payload == {"msg": "hello"}
+
+        # Calling recovery again must not add the same task twice.
+        assert await executor.requeue_orphaned_tasks() == []
+        assert executor.task_queue.size() == 1
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_send_failure_restores_task_to_pending_queue() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker", "127.0.0.1", 9104, status=PeerStatus.ACTIVE, cpu_percent=10.0
+        )
+        task_executor = TaskExecutor("node-coord", FailingTransport(), registry)
+
+        task = await task_executor.submit_task("echo", {"msg": "retry me"})
+
+        dispatched = await task_executor.dispatch_next()
+
+        assert dispatched is None
+        assert task.status == TaskStatus.PENDING
+        assert task_executor.task_queue.get_task(task.task_id) is task
+        assert task_executor.task_queue.size() == 1
+
+        # A later dispatch should be able to retry the same task.
+        working_transport = DummyTransport()
+        task_executor.transport = working_transport
+
+        dispatched = await task_executor.dispatch_next()
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert task.status == TaskStatus.RUNNING
+        assert task_executor.task_queue.size() == 0
+
+        assign_msg = decode_message(working_transport.sent[0][0])
+        assert assign_msg.payload["task_id"] == task.task_id
+        # The failed first send consumes attempt 1; this is attempt 2.
+        assert assign_msg.payload["assignment_attempt"] == 2
+
+    asyncio.run(run_test())
+
+
+def test_rejects_result_from_wrong_peer() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker", "127.0.0.1", 9105, status=PeerStatus.ACTIVE, cpu_percent=10.0
+        )
+        transport = DummyTransport()
+        executor = TaskExecutor("node-coord", transport, registry)
+
+        task = await executor.submit_task("echo", {"msg": "check sender"})
+        await executor.dispatch_next()
+
+        wrong_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-imposter",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"echo": {"msg": "check sender"}},
+            },
+        )
+
+        assert executor.handle_result_message(wrong_result) is False
+        assert task.status == TaskStatus.RUNNING
+        assert executor.get_result(task.task_id) is None
+
+    asyncio.run(run_test())
+
+
+def test_rejects_late_result_from_previous_assignment() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker-a",
+            "127.0.0.1",
+            9106,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=5.0,
+        )
+        transport = DummyTransport()
+        executor = TaskExecutor("node-coord", transport, registry)
+
+        task = await executor.submit_task("echo", {"msg": "recover"})
+        first_dispatch = await executor.dispatch_next()
+
+        assert first_dispatch is not None
+        assert first_dispatch[1] == "node-worker-a"
+
+        registry.update_peer("node-worker-a", status=PeerStatus.INACTIVE)
+        registry.register_peer(
+            "node-worker-b",
+            "127.0.0.1",
+            9107,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        recovered_ids = await executor.requeue_orphaned_tasks()
+        assert recovered_ids == [task.task_id]
+
+        second_dispatch = await executor.dispatch_next()
+        assert second_dispatch is not None
+        assert second_dispatch[0] is task
+        assert second_dispatch[1] == "node-worker-b"
+
+        late_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker-a",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"old": True},
+            },
+        )
+
+        assert executor.handle_result_message(late_result) is False
+        assert task.status == TaskStatus.RUNNING
+        assert executor.get_result(task.task_id) is None
+
+        valid_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker-b",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 2,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"recovered": True},
+            },
+        )
+
+        assert executor.handle_result_message(valid_result) is True
+        assert task.status == TaskStatus.COMPLETED
+        assert executor.get_result(task.task_id)["output"] == {"recovered": True}
 
     asyncio.run(run_test())
 
@@ -114,21 +266,33 @@ def test_execute_assigned_task_handles_errors_and_async_handlers() -> None:
         ok_msg = Message(
             type=MessageType.TASK_ASSIGN,
             sender_id="node-coord",
-            payload={"task_id": "t-1", "task_type": "double", "payload": {"value": 21}},
+            payload={
+                "task_id": "t-1",
+                "task_type": "double",
+                "payload": {"value": 21},
+                "assignment_attempt": 1,
+            },
         )
         ok_reply = await executor.execute_assigned_task(ok_msg)
         assert ok_reply.type == MessageType.TASK_RESULT
         assert ok_reply.payload["status"] == TaskStatus.COMPLETED.value
         assert ok_reply.payload["output"] == {"doubled": 42}
+        assert ok_reply.payload["assignment_attempt"] == 1
 
         bad_msg = Message(
             type=MessageType.TASK_ASSIGN,
             sender_id="node-coord",
-            payload={"task_id": "t-2", "task_type": "unknown_op", "payload": {}},
+            payload={
+                "task_id": "t-2",
+                "task_type": "unknown_op",
+                "payload": {},
+                "assignment_attempt": 1,
+            },
         )
         bad_reply = await executor.execute_assigned_task(bad_msg)
         assert bad_reply.payload["status"] == TaskStatus.FAILED.value
         assert "Unsupported task_type" in bad_reply.payload["error"]
+        assert bad_reply.payload["assignment_attempt"] == 1
 
     asyncio.run(run_test())
 

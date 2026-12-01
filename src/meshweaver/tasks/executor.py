@@ -25,7 +25,8 @@ def default_task_handlers() -> dict[str, TaskHandler]:
     def handle_sum(payload: dict[str, Any]) -> dict[str, Any]:
         numbers = payload.get("numbers", [])
         if not isinstance(numbers, list) or not all(
-            isinstance(n, (int, float)) and not isinstance(n, bool) for n in numbers
+            isinstance(n, (int, float)) and not isinstance(n, bool)
+            for n in numbers
         ):
             raise ValueError("'numbers' must be a list of numbers")
         return {"sum": sum(numbers)}
@@ -45,7 +46,7 @@ def default_task_handlers() -> dict[str, TaskHandler]:
 
 
 class TaskExecutor:
-    """Coordinate task dispatch to peers and execute incoming assigned tasks."""
+    """Coordinate task dispatch and recovery across MeshWeaver peers."""
 
     def __init__(
         self,
@@ -63,6 +64,7 @@ class TaskExecutor:
             dict(handlers) if handlers is not None else default_task_handlers()
         )
         self._assigned_peers: dict[str, str] = {}
+        self._assignment_attempts: dict[str, int] = {}
         self._results: dict[str, dict[str, Any]] = {}
 
     def register_handler(self, task_type: str, handler: TaskHandler) -> None:
@@ -78,11 +80,11 @@ class TaskExecutor:
         return task
 
     def get_result(self, task_id: str) -> dict[str, Any] | None:
-        """Return stored result metadata for a finished task, if available."""
+        """Return stored result metadata for a finished task."""
         return self._results.get(task_id)
 
     async def dispatch_next(self) -> tuple[Task, str] | None:
-        """Dequeue the next task and send TASK_ASSIGN to the best active peer."""
+        """Dispatch the next pending task to the best active peer."""
         peers = self.peer_registry.get_all_peers(as_dicts=True)
         best_peer = select_best_peer(peers, local_node_id=self.node_id)
         if best_peer is None:
@@ -94,9 +96,11 @@ class TaskExecutor:
 
         target_id = str(best_peer["node_id"])
         target_addr = (str(best_peer["host"]), int(best_peer["port"]))
+        attempt = self._assignment_attempts.get(task.task_id, 0) + 1
 
         task.update_status(TaskStatus.RUNNING)
         self._assigned_peers[task.task_id] = target_id
+        self._assignment_attempts[task.task_id] = attempt
 
         assign_msg = Message(
             type=MessageType.TASK_ASSIGN,
@@ -105,102 +109,152 @@ class TaskExecutor:
                 "task_id": task.task_id,
                 "task_type": task.task_type,
                 "payload": task.payload,
+                "assignment_attempt": attempt,
             },
         )
-        send = getattr(self.transport, "sendto", None) or self.transport.send
-        send(encode_message(assign_msg), target_addr)
+
+        try:
+            send = getattr(self.transport, "sendto", None)
+            if send is None:
+                send = self.transport.send
+            send(encode_message(assign_msg), target_addr)
+        except Exception:
+            self._assigned_peers.pop(task.task_id, None)
+            task.reset_for_retry()
+            await self.task_queue.requeue_existing(task)
+            return None
+
         return task, target_id
 
     async def execute_assigned_task(self, message: Message) -> Message:
-        """Run an incoming TASK_ASSIGN locally and build a TASK_RESULT message."""
+        """Run an incoming TASK_ASSIGN and build a TASK_RESULT message."""
         task_id = message.payload.get("task_id")
         task_type = message.payload.get("task_type")
         task_payload = message.payload.get("payload", {})
+        attempt = message.payload.get("assignment_attempt")
 
-        if not isinstance(task_id, str) or not isinstance(task_type, str):
+        result_payload: dict[str, Any] = {
+            "task_id": task_id if isinstance(task_id, str) else "",
+            "assignment_attempt": attempt,
+        }
+
+        if (
+            not isinstance(task_id, str)
+            or not isinstance(task_type, str)
+            or isinstance(attempt, bool)
+            or not isinstance(attempt, int)
+            or attempt < 1
+        ):
+            result_payload.update(
+                {
+                    "status": TaskStatus.FAILED.value,
+                    "error": "Invalid TASK_ASSIGN payload fields",
+                }
+            )
             return Message(
                 type=MessageType.TASK_RESULT,
                 sender_id=self.node_id,
-                payload={
-                    "task_id": task_id or "",
-                    "status": TaskStatus.FAILED.value,
-                    "error": "Invalid TASK_ASSIGN payload fields",
-                },
+                payload=result_payload,
             )
 
         handler = self.handlers.get(task_type)
         if handler is None:
+            result_payload.update(
+                {
+                    "status": TaskStatus.FAILED.value,
+                    "error": f"Unsupported task_type: {task_type}",
+                }
+            )
             return Message(
                 type=MessageType.TASK_RESULT,
                 sender_id=self.node_id,
-                payload={
-                    "task_id": task_id,
-                    "status": TaskStatus.FAILED.value,
-                    "error": f"Unsupported task_type: {task_type}",
-                },
+                payload=result_payload,
             )
 
         try:
-            outcome = handler(task_payload if isinstance(task_payload, dict) else {})
+            outcome = handler(
+                task_payload if isinstance(task_payload, dict) else {}
+            )
             if inspect.isawaitable(outcome):
                 outcome = await outcome
-            return Message(
-                type=MessageType.TASK_RESULT,
-                sender_id=self.node_id,
-                payload={
-                    "task_id": task_id,
+
+            result_payload.update(
+                {
                     "status": TaskStatus.COMPLETED.value,
                     "output": outcome,
-                },
+                }
             )
         except Exception as exc:
-            return Message(
-                type=MessageType.TASK_RESULT,
-                sender_id=self.node_id,
-                payload={
-                    "task_id": task_id,
+            result_payload.update(
+                {
                     "status": TaskStatus.FAILED.value,
                     "error": str(exc),
-                },
+                }
             )
 
+        return Message(
+            type=MessageType.TASK_RESULT,
+            sender_id=self.node_id,
+            payload=result_payload,
+        )
+
     def handle_result_message(self, message: Message) -> bool:
-        """Apply an incoming TASK_RESULT to the tracked Task lifecycle."""
+        """Accept results only from the current worker and assignment attempt."""
         if message.type != MessageType.TASK_RESULT:
             return False
 
         task_id = message.payload.get("task_id")
         raw_status = message.payload.get("status")
-        if not isinstance(task_id, str) or not isinstance(raw_status, str):
+        attempt = message.payload.get("assignment_attempt")
+
+        if (
+            not isinstance(task_id, str)
+            or not isinstance(raw_status, str)
+            or isinstance(attempt, bool)
+            or not isinstance(attempt, int)
+        ):
             return False
 
         task = self.task_queue.get_task(task_id)
         if task is None or task.status != TaskStatus.RUNNING:
             return False
 
+        assigned_peer = self._assigned_peers.get(task_id)
+        if assigned_peer is None or message.sender_id != assigned_peer:
+            return False
+
+        if attempt != self._assignment_attempts.get(task_id):
+            return False
+
         if raw_status == TaskStatus.COMPLETED.value:
             task.update_status(TaskStatus.COMPLETED)
-        else:
+        elif raw_status == TaskStatus.FAILED.value:
             task.update_status(TaskStatus.FAILED)
+        else:
+            return False
 
         self._assigned_peers.pop(task_id, None)
         self._results[task_id] = dict(message.payload)
         return True
 
     async def requeue_orphaned_tasks(self) -> list[str]:
-        """Re-enqueue RUNNING tasks whose assigned worker is no longer ACTIVE."""
+        """Requeue tasks whose assigned worker is no longer ACTIVE."""
         requeued: list[str] = []
+
         for task_id, peer_id in list(self._assigned_peers.items()):
             peer = self.peer_registry.get_peer(peer_id)
-            if peer is None or peer.status != PeerStatus.ACTIVE:
-                old_task = self.task_queue.get_task(task_id)
+            if peer is not None and peer.status == PeerStatus.ACTIVE:
+                continue
+
+            task = self.task_queue.get_task(task_id)
+            if task is None or task.status != TaskStatus.RUNNING:
                 self._assigned_peers.pop(task_id, None)
-                if old_task is not None and old_task.status == TaskStatus.RUNNING:
-                    old_task.update_status(TaskStatus.FAILED)
-                    retry_task = Task(
-                        task_type=old_task.task_type,
-                        payload=dict(old_task.payload),
-                    )
-                    await self.task_queue.enqueue(retry_task)
-                    requeued.append(retry_task.task_id)
+                continue
+
+            self._assigned_peers.pop(task_id, None)
+            task.reset_for_retry()
+
+            if await self.task_queue.requeue_existing(task):
+                requeued.append(task_id)
+
         return requeued
