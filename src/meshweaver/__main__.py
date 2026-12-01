@@ -1,3 +1,4 @@
+
 import argparse
 import asyncio
 import json
@@ -89,7 +90,9 @@ async def monitor_resource_usage(
                 )
                 encoded_message = encode_message(message)
 
-                active_peers = peer_registry.get_all_peers(status=PeerStatus.ACTIVE)
+                active_peers = peer_registry.get_all_peers(
+                    status=PeerStatus.ACTIVE
+                )
 
                 for peer in active_peers:
                     if peer.node_id == node_id:
@@ -369,10 +372,12 @@ async def run_node(
             cpu_provider=lambda: cpu_state["cpu_percent"],
         )
 
+        # Pass the same runtime config used by HeartbeatManager.
         task_executor = TaskExecutor(
             node_id=node.node_id,
             transport=transport,
             peer_registry=peer_registry,
+            config=config,
         )
 
         print("\n" + "=" * 40)

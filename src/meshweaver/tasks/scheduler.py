@@ -1,5 +1,7 @@
+
 """Select the best peer for executing a task."""
 
+import time
 from collections.abc import Iterable, Mapping
 from math import isfinite
 from typing import Any
@@ -8,10 +10,13 @@ from typing import Any
 def select_best_peer(
     peers: Iterable[Mapping[str, Any]],
     local_node_id: str | None = None,
+    heartbeat_timeout_seconds: float = 15.0,
 ) -> Mapping[str, Any] | None:
-    """Return the best active peer using CPU and available RAM.
+    """Return the best active, recently seen peer using CPU and available RAM.
 
-    Peers with invalid CPU or explicitly invalid RAM are rejected.
+    Peers are rejected when their heartbeat timestamp is missing, invalid,
+    in the future, or older than the configured heartbeat timeout.
+
     Missing RAM metrics are tolerated because tasks currently have
     no declared memory requirement.
 
@@ -23,6 +28,15 @@ def select_best_peer(
     The local node is excluded when local_node_id is provided.
     Returns None when no suitable peer is available.
     """
+    if (
+        isinstance(heartbeat_timeout_seconds, bool)
+        or not isinstance(heartbeat_timeout_seconds, (int, float))
+        or not isfinite(heartbeat_timeout_seconds)
+        or heartbeat_timeout_seconds <= 0
+    ):
+        raise ValueError("heartbeat_timeout_seconds must be a positive finite number")
+
+    now = time.time()
     eligible_peers: list[tuple[float, float, str, Mapping[str, Any]]] = []
 
     for peer in peers:
@@ -30,6 +44,7 @@ def select_best_peer(
         status = peer.get("status")
         cpu = peer.get("cpu_percent")
         ram = peer.get("ram_available_mb")
+        last_seen = peer.get("last_seen")
 
         if not isinstance(node_id, str) or not node_id.strip():
             continue
@@ -38,6 +53,20 @@ def select_best_peer(
             continue
 
         if status != "active":
+            continue
+
+        # Reject peers with missing or invalid heartbeat timestamps.
+        if (
+            isinstance(last_seen, bool)
+            or not isinstance(last_seen, (int, float))
+            or not isfinite(last_seen)
+        ):
+            continue
+
+        peer_age = now - last_seen
+
+        # Reject future timestamps and peers older than the heartbeat timeout.
+        if peer_age < 0 or peer_age > heartbeat_timeout_seconds:
             continue
 
         if isinstance(cpu, bool) or not isinstance(cpu, (int, float)):
@@ -57,7 +86,9 @@ def select_best_peer(
         else:
             available_ram = 0.0
 
-        eligible_peers.append((float(cpu), -available_ram, node_id, peer))
+        eligible_peers.append(
+            (float(cpu), -available_ram, node_id, peer)
+        )
 
     if not eligible_peers:
         return None
