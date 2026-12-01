@@ -1,4 +1,5 @@
-﻿"""Distributed task dispatcher and worker execution for MeshWeaver."""
+﻿
+"""Distributed task dispatcher and worker execution for MeshWeaver."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import inspect
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from meshweaver.config import NodeConfig
 from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
 from meshweaver.network.protocol import Message, MessageType, encode_message
 from meshweaver.tasks.queue import TaskQueue
@@ -55,10 +57,12 @@ class TaskExecutor:
         peer_registry: PeerRegistry,
         task_queue: TaskQueue | None = None,
         handlers: dict[str, TaskHandler] | None = None,
+        config: NodeConfig | None = None,
     ) -> None:
         self.node_id = node_id
         self.transport = transport
         self.peer_registry = peer_registry
+        self.config = config if config is not None else NodeConfig()
         self.task_queue = task_queue if task_queue is not None else TaskQueue()
         self.handlers: dict[str, TaskHandler] = (
             dict(handlers) if handlers is not None else default_task_handlers()
@@ -84,9 +88,15 @@ class TaskExecutor:
         return self._results.get(task_id)
 
     async def dispatch_next(self) -> tuple[Task, str] | None:
-        """Dispatch the next pending task to the best active peer."""
+        """Dispatch the next pending task to the best eligible peer."""
         peers = self.peer_registry.get_all_peers(as_dicts=True)
-        best_peer = select_best_peer(peers, local_node_id=self.node_id)
+
+        best_peer = select_best_peer(
+            peers,
+            local_node_id=self.node_id,
+            heartbeat_timeout_seconds=self.config.heartbeat_timeout_seconds,
+        )
+
         if best_peer is None:
             return None
 

@@ -1,14 +1,30 @@
+
 import math
+import time
 
 from meshweaver.tasks.scheduler import select_best_peer
 
 
+def with_fresh_last_seen(peers):
+    """Give active test peers a recent heartbeat timestamp."""
+    now = time.time()
+    return [
+        {
+            **peer,
+            "last_seen": now,
+        }
+        if peer.get("status") == "active"
+        else peer.copy()
+        for peer in peers
+    ]
+
+
 def test_selects_peer_with_lowest_cpu():
-    peers = [
+    peers = with_fresh_last_seen([
         {"node_id": "node-1", "status": "active", "cpu_percent": 70},
         {"node_id": "node-2", "status": "active", "cpu_percent": 20},
         {"node_id": "node-3", "status": "active", "cpu_percent": 45},
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -16,10 +32,10 @@ def test_selects_peer_with_lowest_cpu():
 
 
 def test_ignores_inactive_peers():
-    peers = [
+    peers = with_fresh_last_seen([
         {"node_id": "node-1", "status": "inactive", "cpu_percent": 5},
         {"node_id": "node-2", "status": "active", "cpu_percent": 30},
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -27,10 +43,10 @@ def test_ignores_inactive_peers():
 
 
 def test_excludes_local_node():
-    peers = [
+    peers = with_fresh_last_seen([
         {"node_id": "local", "status": "active", "cpu_percent": 5},
         {"node_id": "remote", "status": "active", "cpu_percent": 30},
-    ]
+    ])
 
     result = select_best_peer(peers, local_node_id="local")
 
@@ -38,22 +54,22 @@ def test_excludes_local_node():
 
 
 def test_returns_none_when_no_valid_peer_exists():
-    peers = [
+    peers = with_fresh_last_seen([
         {"node_id": "node-1", "status": "inactive", "cpu_percent": 10},
         {"node_id": "node-2", "status": "active", "cpu_percent": None},
-    ]
+    ])
 
     assert select_best_peer(peers) is None
 
 
 def test_rejects_invalid_cpu_values():
-    peers = [
+    peers = with_fresh_last_seen([
         {"node_id": "node-1", "status": "active", "cpu_percent": -5},
         {"node_id": "node-2", "status": "active", "cpu_percent": 101},
         {"node_id": "node-3", "status": "active", "cpu_percent": math.nan},
         {"node_id": "node-4", "status": "active", "cpu_percent": True},
         {"node_id": "node-5", "status": "active", "cpu_percent": 25},
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -65,7 +81,7 @@ def test_returns_none_for_empty_peer_list():
 
 
 def test_prefers_more_available_ram_when_cpu_is_equal():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -78,7 +94,7 @@ def test_prefers_more_available_ram_when_cpu_is_equal():
             "cpu_percent": 20,
             "ram_available_mb": 2000,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -86,7 +102,7 @@ def test_prefers_more_available_ram_when_cpu_is_equal():
 
 
 def test_rejects_negative_ram():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -99,7 +115,7 @@ def test_rejects_negative_ram():
             "cpu_percent": 20,
             "ram_available_mb": 500,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -107,7 +123,7 @@ def test_rejects_negative_ram():
 
 
 def test_handles_missing_ram():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -119,7 +135,7 @@ def test_handles_missing_ram():
             "cpu_percent": 20,
             "ram_available_mb": 1000,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -127,7 +143,7 @@ def test_handles_missing_ram():
 
 
 def test_rejects_invalid_ram_values():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -146,7 +162,7 @@ def test_rejects_invalid_ram_values():
             "cpu_percent": 20,
             "ram_available_mb": 500,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -154,7 +170,7 @@ def test_rejects_invalid_ram_values():
 
 
 def test_returns_none_when_all_peers_are_invalid():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -167,7 +183,7 @@ def test_returns_none_when_all_peers_are_invalid():
             "cpu_percent": 10,
             "ram_available_mb": 1000,
         },
-    ]
+    ])
 
     assert select_best_peer(peers) is None
 
@@ -179,12 +195,14 @@ def test_selection_does_not_modify_peer_data():
             "status": "active",
             "cpu_percent": 20,
             "ram_available_mb": 500,
+            "last_seen": time.time(),
         },
         {
             "node_id": "node-2",
             "status": "active",
             "cpu_percent": 20,
             "ram_available_mb": 1000,
+            "last_seen": time.time(),
         },
     ]
 
@@ -196,7 +214,7 @@ def test_selection_does_not_modify_peer_data():
 
 
 def test_selection_is_deterministic():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-2",
             "status": "active",
@@ -209,7 +227,7 @@ def test_selection_is_deterministic():
             "cpu_percent": 20,
             "ram_available_mb": 1000,
         },
-    ]
+    ])
 
     first = select_best_peer(peers)
     second = select_best_peer(peers)
@@ -218,7 +236,7 @@ def test_selection_is_deterministic():
 
 
 def test_rejects_infinite_cpu():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -231,7 +249,7 @@ def test_rejects_infinite_cpu():
             "cpu_percent": 30,
             "ram_available_mb": 500,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -239,7 +257,7 @@ def test_rejects_infinite_cpu():
 
 
 def test_rejects_infinite_ram():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-1",
             "status": "active",
@@ -252,7 +270,7 @@ def test_rejects_infinite_ram():
             "cpu_percent": 20,
             "ram_available_mb": 500,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
@@ -260,7 +278,7 @@ def test_rejects_infinite_ram():
 
 
 def test_deterministic_tie_uses_node_id():
-    peers = [
+    peers = with_fresh_last_seen([
         {
             "node_id": "node-z",
             "status": "active",
@@ -273,8 +291,84 @@ def test_deterministic_tie_uses_node_id():
             "cpu_percent": 20,
             "ram_available_mb": 1000,
         },
-    ]
+    ])
 
     result = select_best_peer(peers)
 
     assert result["node_id"] == "node-a"
+
+
+def test_rejects_stale_active_peer():
+    peers = [
+        {
+            "node_id": "stale-node",
+            "status": "active",
+            "cpu_percent": 5,
+            "last_seen": time.time() - 20,
+        },
+        {
+            "node_id": "fresh-node",
+            "status": "active",
+            "cpu_percent": 30,
+            "last_seen": time.time(),
+        },
+    ]
+
+    result = select_best_peer(
+        peers,
+        heartbeat_timeout_seconds=15,
+    )
+
+    assert result["node_id"] == "fresh-node"
+
+
+def test_rejects_peer_with_missing_last_seen():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 10,
+        }
+    ]
+
+    assert select_best_peer(peers) is None
+
+
+def test_returns_none_when_all_active_peers_are_stale():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 10,
+            "last_seen": time.time() - 30,
+        },
+        {
+            "node_id": "node-2",
+            "status": "active",
+            "cpu_percent": 20,
+            "last_seen": time.time() - 25,
+        },
+    ]
+
+    assert select_best_peer(
+        peers,
+        heartbeat_timeout_seconds=15,
+    ) is None
+
+
+def test_uses_custom_heartbeat_timeout():
+    peers = [
+        {
+            "node_id": "node-1",
+            "status": "active",
+            "cpu_percent": 20,
+            "last_seen": time.time() - 20,
+        }
+    ]
+
+    result = select_best_peer(
+        peers,
+        heartbeat_timeout_seconds=30,
+    )
+
+    assert result["node_id"] == "node-1"
