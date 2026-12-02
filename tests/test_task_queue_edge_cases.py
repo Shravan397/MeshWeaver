@@ -179,3 +179,108 @@ def test_concurrent_enqueue_and_dequeue_preserve_tasks() -> None:
         assert queue.size() == 0
 
     asyncio.run(run_test())
+
+
+def test_requeue_dequeued_pending_task() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task = Task("compute", {"value": 10})
+
+        await queue.enqueue(task)
+        dequeued = await queue.dequeue()
+
+        assert dequeued is task
+        assert await queue.requeue_existing(task) is True
+        assert queue.size() == 1
+        assert await queue.dequeue() is task
+
+    asyncio.run(run_test())
+
+def test_requeue_rejects_unregistered_task() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task = Task("compute", {"value": 10})
+
+        with pytest.raises(ValueError):
+            await queue.requeue_existing(task)
+
+        assert queue.size() == 0
+
+    asyncio.run(run_test())
+
+
+def test_requeue_prevents_duplicate_entries() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task = Task("compute", {"value": 10})
+
+        await queue.enqueue(task)
+        await queue.dequeue()
+
+        assert await queue.requeue_existing(task) is True
+        assert await queue.requeue_existing(task) is False
+        assert queue.size() == 1
+
+    asyncio.run(run_test())
+
+
+def test_requeue_rejects_non_pending_task() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task = Task("compute", {"value": 10})
+
+        await queue.enqueue(task)
+        await queue.dequeue()
+
+        task.update_status(TaskStatus.RUNNING)
+
+        with pytest.raises(ValueError):
+            await queue.requeue_existing(task)
+
+        assert queue.size() == 0
+
+    asyncio.run(run_test())
+
+
+def test_concurrent_requeue_prevents_duplicate_entries() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task = Task("compute", {"value": 10})
+
+        await queue.enqueue(task)
+        await queue.dequeue()
+
+        results = await asyncio.gather(
+            queue.requeue_existing(task),
+            queue.requeue_existing(task),
+        )
+
+        assert results.count(True) == 1
+        assert results.count(False) == 1
+        assert queue.size() == 1
+
+        assert await queue.dequeue() is task
+        assert await queue.dequeue() is None
+
+    asyncio.run(run_test())
+
+
+def test_concurrent_duplicate_enqueue_allows_only_one_success() -> None:
+    async def run_test() -> None:
+        queue = TaskQueue()
+        task_one = Task("compute", {"value": 10})
+        task_two = Task("compute", {"value": 20})
+        task_two.task_id = task_one.task_id
+
+        results = await asyncio.gather(
+            queue.enqueue(task_one),
+            queue.enqueue(task_two),
+            return_exceptions=True,
+        )
+
+        assert sum(result is None for result in results) == 1
+        assert sum(isinstance(result, ValueError) for result in results) == 1
+        assert queue.size() == 1
+
+    asyncio.run(run_test())
+
