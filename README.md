@@ -216,4 +216,120 @@ The system was extended to support:
 
 ### G. Automated Testing and Integration
 
-We continued testing and integrating the developed components
+We continued testing and integrating the developed components.
+
+Testing focused on:
+- Peer discovery and registry operations.
+- Message validation.
+- Heartbeat behaviour.
+- Resource monitoring.
+- Task queue operations.
+- Scheduling logic.
+- Task execution and result handling.
+
+The project also used GitHub collaboration and automated checks to support code integration and quality.
+
+## 3.3 Technologies Used
+
+| Technology | Application |
+|---|---|
+| Python | Core implementation |
+| asyncio | Concurrent asynchronous operations |
+| UDP | Peer messaging |
+| JSON | Network message format |
+| Heartbeat | Peer availability monitoring |
+| CPU/RAM monitoring | Resource information |
+| Task Queue | Task lifecycle management |
+| Git and GitHub | Team collaboration |
+| pytest | Automated testing |
+| Ruff | Code quality checks |
+
+## 3.4 Week 2 Deliverables
+
+- Extended peer discovery and registration.
+- Heartbeat-based peer monitoring.
+- Peer response-time tracking.
+- Inactive peer detection.
+- CPU and RAM monitoring foundation.
+- Periodic resource-update functionality.
+- Asynchronous task queue.
+- CPU-aware scheduling.
+- Remote task execution and result handling.
+- Continued automated testing and integration.
+
+## 3.5 Week 2 Outcome
+
+By the end of Week 2, MeshWeaver had progressed beyond basic node communication. We had developed important components for discovering peers, monitoring their availability, sharing resource information and managing distributed task execution.
+
+---
+
+# 4. TEAM COLLABORATION AND RESPONSIBILITIES
+
+The project was developed collaboratively using Git and GitHub.
+
+Each team member contributed to a separate part of the system.
+
+| Team Member | Main Area of Contribution |
+|---|---|
+| Shravan | Peer discovery, runtime integration, task execution and recovery |
+| Ganesh | UDP networking, heartbeat and peer recovery |
+| Sanga | Peer registry and concurrency-related testing |
+| Ajay | CPU/RAM monitoring and resource-aware scheduling |
+| Lakshmi | Task model, queue and validation |
+
+The team followed a branch-based development workflow. Changes were developed separately, reviewed through pull requests and integrated into the main project.
+
+---
+
+# 5. CHALLENGES FACED
+
+During the first two weeks, we worked through several development challenges:
+
+1. **Asynchronous communication:** Understanding how multiple nodes communicate without blocking one another.
+2. **Peer management:** Maintaining correct information about discovered peers.
+3. **Message validation:** Handling invalid or incomplete network messages.
+4. **Node availability:** Identifying peers that stop responding.
+5. **Resource-based scheduling:** Using CPU and RAM information when selecting a worker.
+6. **Integration:** Connecting independently developed modules while maintaining code quality.
+
+These challenges helped us understand practical concepts in distributed systems and asynchronous Python development.
+
+---
+
+# 6. CURRENT PROGRESS AND REMAINING DEVELOPMENT
+
+At the end of Week 2, the core networking and task-processing foundation was in place, but several advanced objectives still required further development and validation.
+
+| Component | Progress |
+|---|---|
+| Node identity | Implemented |
+| UDP communication | Implemented |
+| JSON message protocol | Implemented |
+| PING/PONG | Implemented |
+| Peer registry and discovery | Implemented |
+| Heartbeat monitoring | Implemented |
+| CPU/RAM monitoring | Foundation implemented |
+| Asynchronous task queue | Implemented |
+| CPU-aware scheduling | Implemented |
+| Remote task execution | Foundation implemented |
+| Kademlia DHT | Further development required |
+| Complete resource gossip validation | Further development required |
+| Cloudpickle-based arbitrary callable execution | Further development required |
+| Ten-node network audit | Further validation required |
+| Security using TLS and signatures | Planned future work |
+
+*Note: This table represents the Week 1–2 development stage, not the final project status.*
+
+---
+
+# 7. CONCLUSION
+
+During the first two weeks of the internship project, we successfully established the core foundation of MeshWeaver.
+
+Week 1 focused on node implementation, asynchronous networking, structured communication and initial peer management.
+
+Week 2 focused on extending the system with peer discovery, heartbeat monitoring, resource monitoring, asynchronous task management and CPU-aware scheduling.
+
+This work provided the foundation for the next development stages, which focus on improving decentralization, fault tolerance, distributed execution, serialization and network reliability.
+
+**Overall, Week 1 and Week 2 transformed MeshWeaver from an initial project structure into a working foundation for a peer-to-peer asynchronous task broker.**
