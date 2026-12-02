@@ -1,133 +1,219 @@
-# MeshWeaver
+# MESHWEAVER
+## WEEK 1 & WEEK 2 INTERNSHIP PROGRESS REPORT
 
-MeshWeaver is a lightweight Python project for experimenting with peer-to-peer (P2P) node communication and distributed task selection.
+**Organization:** Infotact Solutions  
+**Internship Domain:** Python Development  
+**Project Title:** MeshWeaver – Zero-Dependency P2P Async Task Broker  
+**Project Category:** Distributed Systems and Edge Computing  
+**Team Leader:** Shravan Varankar  
+**Team Members:** Shravan, Lakshmi, Sanga, Ganesh and Ajay  
+**Project Duration:** 10 November – 10 December 2026
 
-## Current capabilities
+---
 
-- Unique node identity and basic node metadata.
-- UDP listener built with Python's `asyncio` datagram API.
-- JSON message protocol with versioning and input validation.
-- Peer registry with status tracking, validation, and stale-peer cleanup.
-- Basic peer selection based on reported CPU utilization.
-- Automated tests for the protocol, peer registry, and scheduler.
+# 1. PROJECT INTRODUCTION
 
-> **Project status:** Early development. The current implementation is a foundation, not yet a production-ready distributed task broker. Authentication, encryption, reliable delivery, task execution, and deployment hardening remain future work.
+## 1.1 About the Project
 
-## Requirements
+MeshWeaver is a peer-to-peer asynchronous task broker designed to allow multiple independent nodes to communicate and distribute tasks without depending on a centralized broker.
 
-- Python 3.10 or newer
-- pip
+Traditional task-processing systems commonly use external services such as Redis or RabbitMQ. These services require additional infrastructure and may become a single point of failure.
 
-## Setup
+Our objective is to develop a decentralized system where nodes can discover each other, exchange messages, monitor available resources and distribute tasks across the network.
 
-### Windows (PowerShell)
+## 1.2 Project Objectives
 
-```powershell
-cd "C:\D Drive\MeshWeaver"
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -e ".[dev]"
-```
+1. Develop a peer-to-peer network using Python.
+2. Enable communication between independent nodes.
+3. Implement peer discovery and peer registration.
+4. Monitor CPU and RAM resource information.
+5. Develop an asynchronous task queue and execution system.
+6. Implement CPU-aware task scheduling.
+7. Detect inactive peers and support task recovery.
+8. Explore decentralized discovery through Kademlia DHT.
 
-### Windows (Command Prompt)
+# 2. WEEK 1 – FOUNDATION AND INITIAL NETWORK DEVELOPMENT
 
-```bat
-cd /d "C:\D Drive\MeshWeaver"
-py -m venv .venv
-.venv\Scripts\activate
-python -m pip install --upgrade pip
-pip install -e ".[dev]"
-```
+## 2.1 Weekly Objective
 
-## Run a node
+The main objective of Week 1 was to establish the foundation of MeshWeaver by developing node identity, basic network communication, message handling and initial peer-management components.
 
-Start a listener:
+## 2.2 Work Completed
 
-```bash
-python -m meshweaver --host 127.0.0.1 --port 9000
-```
+### A. Node Implementation
 
-In a second terminal, start another node and send it a PING:
+We developed the initial node structure.
 
-```bash
-python -m meshweaver --host 127.0.0.1 --port 9001 --peer-host 127.0.0.1 --peer-port 9000 --ping
-```
+Each node represents an independent participant in the network.
 
-Stop a node with `Ctrl+C`.
+The node implementation includes:
+- Unique node identification using UUID.
+- Hostname information.
+- Node status.
+- Basic node information in JSON format.
 
-## Run tests
+**Purpose:** To ensure that every participating node can be uniquely identified.
 
-```bash
-python -m pytest
-```
+### B. Asynchronous Network Communication
 
-## Project layout
+We started implementing network communication using Python's `asyncio` and UDP.
 
-```text
-MeshWeaver/
-├── docs/                         # Project documentation
-├── src/
-│   └── meshweaver/
-│       ├── __init__.py
-│       ├── __main__.py           # CLI and node startup
-│       ├── node.py               # Node identity and metadata
-│       ├── network/
-│       │   ├── __init__.py
-│       │   ├── peer_registry.py  # Peer state and registry
-│       │   ├── protocol.py       # Message model and validation
-│       │   └── udp.py            # Async UDP transport
-│       └── tasks/
-│           ├── __init__.py
-│           └── scheduler.py      # Basic peer selection
-├── tests/
-│   ├── test_network_protocol.py
-│   ├── test_peer_registry.py
-│   ├── test_scheduler.py
-│   └── test_node.py
-├── .gitignore
-└── pyproject.toml
-```
+UDP allows nodes to exchange lightweight messages without establishing a connection for every communication.
 
-## Development workflow
+**Purpose:** To establish communication between independent MeshWeaver nodes.
 
-1. Create a focused feature branch from `main`.
-2. Make a small, reviewable change.
-3. Run the test suite and review the diff.
-4. Commit with a descriptive message.
-5. Open a pull request into `main`; merge only after review.
+### C. Message Protocol Using JSON
 
+We developed a structured message protocol using JSON.
 
-## Mid-project review demonstrations
+The protocol includes:
+- Sender and receiver identification.
+- Message type.
+- Timestamp information.
+- Protocol versioning.
+- Message validation.
+- Basic error and size handling.
 
-The repository includes a controlled local demonstration for the two review
-requirements: ten independently running node processes with runtime peer
-discovery, and remote execution of a serialized linear-regression function.
+**Purpose:** To ensure that nodes exchange messages in a consistent and understandable format.
 
-Install the optional demo dependency:
+### D. PING/PONG Communication
 
-```powershell
-python -m pip install -e ".[dev,mid-review]"
-```
+We implemented the initial PING/PONG communication mechanism.
 
-Run both demonstrations:
+- PING: A node sends a message to check another node.
+- PONG: The receiving node responds to confirm communication.
 
-```powershell
-python -m scripts.mid_review_demo --nodes 10 --timeout 25
-```
+**Purpose:** To verify basic communication between network participants.
 
-Run the test suite:
+### E. Peer Registry
 
-```powershell
-python -m pytest -q
-python -m ruff check .
-```
+We developed the peer registry to maintain information about discovered nodes.
 
-See [docs/MID_REVIEW.md](docs/MID_REVIEW.md) for setup, expected acceptance
-criteria, evidence collection, and the security limitations of Cloudpickle.
-The review targets are not claimed as passed until the commands are run and
-their actual output is saved.
+It maintains:
+- Peer ID.
+- Host address.
+- Port number.
+- Peer status.
+- Last-seen information.
 
-## Documentation
+**Purpose:** To maintain a local record of known peers.
 
-See [docs/architecture.md](docs/architecture.md) for the current module responsibilities and known limitations.
+### F. Initial CPU-Aware Scheduling Foundation
+
+We started developing the scheduling foundation to consider CPU availability when selecting a node for task execution.
+
+**Purpose:** To move towards distributing tasks according to available computing resources.
+
+### G. Initial Testing
+
+We performed initial tests to verify the basic project components.
+
+The Week 1 progress included **19 passing tests** at that stage.
+
+## 2.3 Technologies Used
+
+| Technology | Application |
+|---|---|
+| Python | Core development |
+| asyncio | Asynchronous programming |
+| UDP | Network communication |
+| JSON | Message serialization and exchange |
+| UUID | Unique node identification |
+| Git and GitHub | Version control and collaboration |
+| pytest | Automated testing |
+
+## 2.4 Week 1 Deliverables
+
+- Initial MeshWeaver project structure.
+- Node identity and basic node implementation.
+- UDP communication foundation.
+- JSON-based message protocol.
+- Initial PING/PONG communication.
+- Peer registry foundation.
+- Initial CPU-aware scheduling work.
+- 19 passing tests.
+
+## 2.5 Week 1 Outcome
+
+By the end of Week 1, we had established the basic networking foundation of MeshWeaver. Nodes could be represented independently, exchange structured messages and maintain information about known peers.
+
+---
+
+# 3. WEEK 2 – PEER DISCOVERY, RESOURCE MONITORING AND TASK PROCESSING
+
+## 3.1 Weekly Objective
+
+The main objective of Week 2 was to extend the networking foundation and develop the components required for peer discovery, node health monitoring, resource updates and asynchronous task processing.
+
+## 3.2 Work Completed
+
+### A. Peer Discovery
+
+We extended the peer-management functionality to support discovering and registering other nodes through network communication and bootstrap information.
+
+The discovery component:
+- Receives peer messages.
+- Validates incoming messages.
+- Checks the sender's network address.
+- Registers new peers.
+- Updates existing peer information.
+
+**Purpose:** To allow nodes to identify and maintain information about other participants in the network.
+
+### B. Heartbeat Mechanism
+
+We worked on heartbeat-based monitoring to check whether discovered peers remain active.
+
+The mechanism includes:
+- Periodic heartbeat communication.
+- PING/PONG responses.
+- Response-time monitoring.
+- Detection of inactive peers.
+
+**Purpose:** To identify nodes that are no longer responding.
+
+### C. CPU and RAM Resource Monitoring
+
+We developed resource-monitoring functionality to collect CPU and RAM information.
+
+Nodes exchange resource information periodically, with a target update interval of five seconds.
+
+**Purpose:** To provide the scheduler with resource information that can help it make better task-allocation decisions.
+
+### D. Asynchronous Task Queue
+
+We developed the foundation of the asynchronous task queue and task lifecycle management.
+
+The task-processing workflow includes:
+1. Task submission.
+2. Task registration in the queue.
+3. Pending task management.
+4. Task assignment.
+5. Execution tracking.
+6. Result handling.
+
+**Purpose:** To manage submitted tasks without blocking the main network communication process.
+
+### E. CPU-Aware Task Scheduling
+
+We extended scheduling functionality to consider peer resource information.
+
+The scheduler evaluates available peer information and prioritizes eligible nodes with lower CPU usage.
+
+**Purpose:** To distribute tasks more efficiently across participating nodes.
+
+### F. Remote Task Execution and Result Handling
+
+We worked on connecting task submission, scheduling and execution.
+
+The system was extended to support:
+- Sending task assignments to selected peers.
+- Executing supported task handlers.
+- Returning task results.
+- Tracking task execution status.
+
+**Purpose:** To enable tasks to be processed by a peer instead of only on the submitting node.
+
+### G. Automated Testing and Integration
+
+We continued testing and integrating the developed components
