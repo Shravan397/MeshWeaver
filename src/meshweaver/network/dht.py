@@ -1,20 +1,32 @@
-"""Kademlia Distributed Hash Table (DHT) routing and lookup foundation."""
+"""Kademlia Distributed Hash Table (DHT) routing, registry sync, and lookup."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 import math
 from collections import OrderedDict
-from dataclasses import replace
-from typing import TypeAlias
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field, replace
+from typing import Any, TypeAlias
 
-from .peer_registry import PeerRecord, PeerStatus
+from .peer_registry import PeerRecord, PeerRegistry, PeerStatus
+
+logger = logging.getLogger(__name__)
 
 ID_BITS = 160
 MAX_NODE_ID = (1 << ID_BITS) - 1
 DEFAULT_K = 20
+DEFAULT_ALPHA = 3
+DEFAULT_LOOKUP_TIMEOUT = 2.0
+DEFAULT_MAX_ITERATIONS = 16
 
 NodeID: TypeAlias = str | int
+PeerQueryFunc: TypeAlias = Callable[
+    [PeerRecord, NodeID],
+    Awaitable[Iterable[PeerRecord | dict[str, Any]]],
+]
 
 
 class DHTError(ValueError):
@@ -127,6 +139,28 @@ def _validate_peer_record(peer: PeerRecord) -> PeerRecord:
     return peer
 
 
+def coerce_peer_record(raw_peer: Any) -> PeerRecord:
+    """Convert a PeerRecord or raw dictionary into a validated PeerRecord."""
+    if isinstance(raw_peer, PeerRecord):
+        return _validate_peer_record(replace(raw_peer))
+
+    if not isinstance(raw_peer, dict):
+        raise MalformedPeerError("peer entry must be a PeerRecord or dict")
+
+    missing = {"node_id", "host", "port"} - raw_peer.keys()
+    if missing:
+        raise MalformedPeerError(
+            f"peer entry missing required fields: {', '.join(sorted(missing))}"
+        )
+
+    try:
+        record = PeerRecord.from_dict(raw_peer)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise MalformedPeerError(f"invalid peer entry fields: {exc}") from exc
+
+    return _validate_peer_record(record)
+
+
 class KBucket:
     """Fixed-capacity Kademlia K-bucket ordered from least- to most-recently seen."""
 
@@ -153,6 +187,13 @@ class KBucket:
         key = canonical_node_key(node_id)
         peer = self._peers.get(key)
         return replace(peer) if peer is not None else None
+
+    def oldest(self) -> PeerRecord | None:
+        """Return a copy of the least-recently seen peer in this bucket."""
+        if not self._peers:
+            return None
+        first_peer = next(iter(self._peers.values()))
+        return replace(first_peer)
 
     def add(self, peer: PeerRecord) -> PeerRecord:
         """Insert a new peer into the bucket as most-recently seen.
@@ -245,6 +286,22 @@ class RoutingTable:
         bucket = self.get_bucket(peer.node_id)
         return bucket.update(peer)
 
+    def upsert_peer(self, peer: PeerRecord) -> tuple[bool, PeerRecord | None]:
+        """Insert or refresh a peer without silently evicting existing entries.
+
+        Returns:
+            ``(True, stored_peer)`` if inserted or refreshed.
+            ``(False, None)`` if the target bucket is full (existing peers are
+            preserved rather than overwritten).
+        """
+        _validate_peer_record(peer)
+        bucket = self.get_bucket(peer.node_id)
+        if bucket.contains(peer.node_id):
+            return True, bucket.update(peer)
+        if bucket.is_full():
+            return False, None
+        return True, bucket.add(peer)
+
     def remove_peer(self, node_id: NodeID) -> bool:
         """Remove a peer by ID from its bucket; return True if removed."""
         validate_node_id(node_id)
@@ -313,3 +370,324 @@ class RoutingTable:
     ) -> list[PeerRecord]:
         """Local routing-table lookup returning peers closest to ``target_id``."""
         return self.find_closest_nodes(target_id=target_id, count=count)
+
+
+@dataclass
+class LookupResult:
+    """Structured result from a Kademlia peer lookup operation."""
+
+    target_id: NodeID
+    peers: list[PeerRecord] = field(default_factory=list)
+    queried_peer_ids: list[NodeID] = field(default_factory=list)
+    failed_peer_ids: list[NodeID] = field(default_factory=list)
+    discovered_count: int = 0
+    iterations: int = 0
+    network_queried: bool = False
+
+
+class KademliaDHT:
+    """Integrates Kademlia RoutingTable with MeshWeaver PeerRegistry and lookup."""
+
+    def __init__(
+        self,
+        local_node_id: NodeID,
+        registry: PeerRegistry | None = None,
+        k: int = DEFAULT_K,
+        alpha: int = DEFAULT_ALPHA,
+        query_peer_fn: PeerQueryFunc | None = None,
+        lookup_timeout: float = DEFAULT_LOOKUP_TIMEOUT,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    ) -> None:
+        self.local_node_id: NodeID = validate_node_id(local_node_id)
+        self._local_int_id: int = node_id_to_int(self.local_node_id)
+
+        if registry is not None and not isinstance(registry, PeerRegistry):
+            raise TypeError("registry must be a PeerRegistry instance or None")
+        self.registry: PeerRegistry = (
+            registry if registry is not None else PeerRegistry()
+        )
+
+        if isinstance(alpha, bool) or not isinstance(alpha, int) or alpha <= 0:
+            raise ValueError("alpha must be a positive integer")
+        if (
+            isinstance(lookup_timeout, bool)
+            or not isinstance(lookup_timeout, (int, float))
+            or not math.isfinite(lookup_timeout)
+            or lookup_timeout <= 0
+        ):
+            raise ValueError("lookup_timeout must be a positive finite number")
+        if (
+            isinstance(max_iterations, bool)
+            or not isinstance(max_iterations, int)
+            or max_iterations <= 0
+        ):
+            raise ValueError("max_iterations must be a positive integer")
+
+        self.alpha = alpha
+        self.lookup_timeout = float(lookup_timeout)
+        self.max_iterations = max_iterations
+        self.query_peer_fn = query_peer_fn
+        self.routing_table = RoutingTable(local_node_id=self.local_node_id, k=k)
+
+        self.sync_from_registry()
+
+    def register_or_update_peer(
+        self,
+        peer: PeerRecord | dict[str, Any],
+        sync_registry: bool = True,
+    ) -> bool:
+        """Validate and insert/refresh a peer in the routing table and registry.
+
+        Inactive peers are removed rather than added. Self-entries and invalid
+        records are safely ignored. Returns True when stored in the routing table.
+        """
+        try:
+            record = coerce_peer_record(peer)
+        except (
+            MalformedPeerError,
+            InvalidNodeIDError,
+            ValueError,
+            TypeError,
+        ) as exc:
+            logger.debug("Ignoring malformed peer record: %s", exc)
+            return False
+
+        try:
+            peer_int = node_id_to_int(record.node_id)
+        except InvalidNodeIDError as exc:
+            logger.debug("Ignoring peer with invalid node_id: %s", exc)
+            return False
+
+        if peer_int == self._local_int_id:
+            return False
+
+        if record.status == PeerStatus.INACTIVE:
+            self.remove_peer(record.node_id, remove_from_registry=False)
+            return False
+
+        inserted, _ = self.routing_table.upsert_peer(record)
+        if sync_registry and isinstance(record.node_id, str):
+            existing = self.registry.get_peer(record.node_id)
+            if existing is None:
+                self.registry.register_peer(
+                    node_id=record.node_id,
+                    host=record.host,
+                    port=record.port,
+                    status=record.status,
+                    cpu_percent=record.cpu_percent,
+                    last_seen=record.last_seen,
+                    ram_percent=record.ram_percent,
+                    ram_total_mb=record.ram_total_mb,
+                    ram_available_mb=record.ram_available_mb,
+                    resource_timestamp=record.resource_timestamp,
+                )
+            else:
+                self.registry.update_peer(
+                    node_id=record.node_id,
+                    host=record.host,
+                    port=record.port,
+                    status=record.status,
+                    cpu_percent=record.cpu_percent,
+                    last_seen=record.last_seen,
+                    refresh_last_seen=False,
+                    ram_percent=record.ram_percent,
+                    ram_total_mb=record.ram_total_mb,
+                    ram_available_mb=record.ram_available_mb,
+                    resource_timestamp=record.resource_timestamp,
+                )
+        return inserted
+
+    def remove_peer(
+        self,
+        node_id: NodeID,
+        remove_from_registry: bool = False,
+    ) -> bool:
+        """Remove a peer from the routing table and optionally from PeerRegistry."""
+        removed = self.routing_table.remove_peer(node_id)
+        if remove_from_registry and isinstance(node_id, str):
+            self.registry.remove_peer(node_id)
+        return removed
+
+    def sync_from_registry(self) -> int:
+        """Synchronize routing table entries with the attached PeerRegistry.
+
+        Active registry peers are inserted/updated into K-buckets; inactive
+        registry peers are pruned from K-buckets. Returns active peers synced.
+        """
+        synced = 0
+        for peer in self.registry.get_all_peers():
+            if peer.status == PeerStatus.INACTIVE:
+                self.routing_table.remove_peer(peer.node_id)
+            elif self.register_or_update_peer(peer, sync_registry=False):
+                synced += 1
+        return synced
+
+    def get_closest_local_peers(
+        self,
+        target_id: NodeID,
+        count: int = DEFAULT_K,
+    ) -> list[PeerRecord]:
+        """Sync registry state and return closest local peers to ``target_id``."""
+        self.sync_from_registry()
+        return self.routing_table.get_closest_peers(target_id=target_id, count=count)
+
+    async def _query_single_peer(
+        self,
+        peer: PeerRecord,
+        target_id: NodeID,
+        query_fn: PeerQueryFunc,
+    ) -> list[PeerRecord]:
+        """Query one peer with timeout and malformed-response isolation."""
+        raw_results = await asyncio.wait_for(
+            query_fn(peer, target_id),
+            timeout=self.lookup_timeout,
+        )
+        if raw_results is None:
+            return []
+        if isinstance(raw_results, (str, bytes, dict)):
+            raise MalformedPeerError("peer response must be an iterable of peers")
+
+        valid_peers: list[PeerRecord] = []
+        for item in raw_results:
+            try:
+                candidate = coerce_peer_record(item)
+            except (
+                MalformedPeerError,
+                InvalidNodeIDError,
+                ValueError,
+                TypeError,
+            ) as exc:
+                logger.debug(
+                    "Ignoring malformed peer entry from %s: %s",
+                    peer.node_id,
+                    exc,
+                )
+                continue
+
+            if node_id_to_int(candidate.node_id) == self._local_int_id:
+                continue
+            if candidate.status == PeerStatus.INACTIVE:
+                continue
+            valid_peers.append(candidate)
+
+        return valid_peers
+
+    async def lookup_peers(
+        self,
+        target_id: NodeID,
+        count: int | None = None,
+        query_fn: PeerQueryFunc | None = None,
+        max_iterations: int | None = None,
+    ) -> LookupResult:
+        """Perform iterative Kademlia peer lookup for ``target_id``.
+
+        Seeds candidates from the local routing table and PeerRegistry. When an
+        async ``query_fn`` transport callback is configured, iteratively queries
+        up to ``alpha`` unqueried closest peers per round, merges valid newly
+        discovered peers into the routing table and registry, and terminates
+        once all closest ``k`` candidates have been queried or ``max_iterations``
+        is reached.
+
+        If no network query callback is supplied (because ``protocol.py`` does
+        not yet define DHT FIND_NODE/NODES messages), returns the local routing
+        table result with ``network_queried=False``.
+        """
+        target_int = node_id_to_int(target_id)
+        k_limit = self.routing_table.k if count is None else count
+        if isinstance(k_limit, bool) or not isinstance(k_limit, int) or k_limit < 0:
+            raise ValueError("count must be a non-negative integer")
+
+        iter_limit = self.max_iterations if max_iterations is None else max_iterations
+        if (
+            isinstance(iter_limit, bool)
+            or not isinstance(iter_limit, int)
+            or iter_limit <= 0
+        ):
+            raise ValueError("max_iterations must be a positive integer")
+
+        self.sync_from_registry()
+
+        if k_limit == 0:
+            return LookupResult(target_id=target_id)
+
+        active_query_fn = query_fn if query_fn is not None else self.query_peer_fn
+        initial_peers = self.routing_table.find_closest_nodes(
+            target_id=target_id,
+            count=k_limit,
+        )
+
+        if active_query_fn is None or not initial_peers:
+            return LookupResult(
+                target_id=target_id,
+                peers=initial_peers,
+                network_queried=False,
+            )
+
+        shortlist: dict[str, PeerRecord] = {
+            canonical_node_key(peer.node_id): peer for peer in initial_peers
+        }
+        queried_keys: set[str] = set()
+        queried_ids: list[NodeID] = []
+        failed_ids: list[NodeID] = []
+        discovered_count = 0
+        iterations = 0
+
+        def _sorted_shortlist() -> list[PeerRecord]:
+            ordered = sorted(
+                shortlist.values(),
+                key=lambda p: (
+                    target_int ^ node_id_to_int(p.node_id),
+                    node_id_to_int(p.node_id),
+                ),
+            )
+            return ordered[:k_limit]
+
+        while iterations < iter_limit:
+            unqueried = [
+                peer
+                for peer in _sorted_shortlist()
+                if canonical_node_key(peer.node_id) not in queried_keys
+            ]
+            if not unqueried:
+                break
+
+            batch = unqueried[: self.alpha]
+            iterations += 1
+
+            for peer in batch:
+                key = canonical_node_key(peer.node_id)
+                queried_keys.add(key)
+                queried_ids.append(peer.node_id)
+
+            tasks = [
+                self._query_single_peer(peer, target_id, active_query_fn)
+                for peer in batch
+            ]
+            responses = await asyncio.gather(*tasks, return_exceptions=True)
+
+            for peer, response in zip(batch, responses, strict=True):
+                if isinstance(response, BaseException):
+                    logger.debug(
+                        "DHT lookup query to %s failed: %s",
+                        peer.node_id,
+                        response,
+                    )
+                    failed_ids.append(peer.node_id)
+                    continue
+
+                for discovered in response:
+                    disc_key = canonical_node_key(discovered.node_id)
+                    if disc_key not in shortlist:
+                        discovered_count += 1
+                    shortlist[disc_key] = discovered
+                    self.register_or_update_peer(discovered, sync_registry=True)
+
+        return LookupResult(
+            target_id=target_id,
+            peers=_sorted_shortlist(),
+            queried_peer_ids=queried_ids,
+            failed_peer_ids=failed_ids,
+            discovered_count=discovered_count,
+            iterations=iterations,
+            network_queried=True,
+        )
