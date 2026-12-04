@@ -372,3 +372,18 @@ def test_uses_custom_heartbeat_timeout():
     )
 
     assert result["node_id"] == "node-1"
+
+def test_rejects_invalid_last_seen_values():
+    invalid_values = [None, "invalid", True, math.nan, math.inf, -math.inf]
+
+    peers = [
+        {
+            "node_id": f"node-{index}",
+            "status": "active",
+            "cpu_percent": 10,
+            "last_seen": value,
+        }
+        for index, value in enumerate(invalid_values)
+    ]
+
+    assert select_best_peer(peers) is None
