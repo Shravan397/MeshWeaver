@@ -12,7 +12,12 @@ from meshweaver.__main__ import handle_message, probe_bootstrap_peers_loop
 from meshweaver.network.discovery import PeerDiscovery
 from meshweaver.network.heartbeat import HeartbeatManager
 from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
-from meshweaver.network.protocol import Message, MessageType, decode_message
+from meshweaver.network.protocol import (
+    Message,
+    MessageType,
+    decode_message,
+    encode_message,
+)
 from meshweaver.network.udp import MeshWeaverUDPProtocol, start_udp_listener
 from meshweaver.node import Node
 
@@ -364,3 +369,189 @@ def test_udp_error_received_ignores_winerror_10054(
     assert protocol.transport is transport
     assert protocol.recoverable_errors == 2
     assert "Ignored recoverable UDP socket error" in caplog.text
+
+
+def test_resource_update_received_over_udp() -> None:
+    """Verify RESOURCE_UPDATE reaches the peer registry over real UDP."""
+
+    async def run_test() -> None:
+        node_a = Node(node_id="node-a")
+        node_b = Node(node_id="node-b")
+
+        registry_b = PeerRegistry()
+        discovery_b = PeerDiscovery(registry_b)
+        heartbeat_b: HeartbeatManager | None = None
+
+        transport_a, _ = await start_udp_listener("127.0.0.1", 0)
+        transport_b = None
+
+        try:
+            address_a = transport_a.get_extra_info("sockname")
+
+            registry_b.register_peer(
+                "node-a",
+                address_a[0],
+                address_a[1],
+                status=PeerStatus.ACTIVE,
+                last_seen=123.0,
+            )
+
+            transport_b, _ = await start_udp_listener(
+                "127.0.0.1",
+                0,
+                decoder=decode_message,
+                message_handler=lambda msg, addr, tr: (
+                    handle_message(
+                        msg,
+                        addr,
+                        tr,
+                        node_b,
+                        discovery_b,
+                        heartbeat_b,
+                        registry_b,
+                    )
+                    if heartbeat_b is not None
+                    else None
+                ),
+            )
+
+            heartbeat_b = HeartbeatManager(
+                node_id=node_b.node_id,
+                transport=transport_b,
+                peer_registry=registry_b,
+            )
+
+            payload = {
+                "cpu_percent": 25.0,
+                "ram_percent": 60.0,
+                "ram_total_mb": 8192.0,
+                "ram_available_mb": 3276.8,
+                "timestamp": "2026-12-04T06:00:00+00:00",
+            }
+
+            message = Message(
+                type=MessageType.RESOURCE_UPDATE,
+                sender_id=node_a.node_id,
+                payload=payload,
+            )
+
+            address_b = transport_b.get_extra_info("sockname")
+            transport_a.sendto(encode_message(message), address_b)
+
+            deadline = asyncio.get_running_loop().time() + 2.0
+            updated_peer = None
+
+            while asyncio.get_running_loop().time() < deadline:
+                updated_peer = registry_b.get_peer("node-a")
+                if updated_peer is not None and updated_peer.cpu_percent == 25.0:
+                    break
+                await asyncio.sleep(0.02)
+
+            updated_peer = registry_b.get_peer("node-a")
+
+            assert updated_peer is not None
+            assert updated_peer.cpu_percent == 25.0
+            assert updated_peer.ram_percent == 60.0
+            assert updated_peer.ram_total_mb == 8192.0
+            assert updated_peer.ram_available_mb == 3276.8
+            assert updated_peer.resource_timestamp == payload["timestamp"]
+            assert updated_peer.last_seen == 123.0
+            assert updated_peer.status == PeerStatus.ACTIVE
+
+        finally:
+            if transport_b is not None:
+                transport_b.close()
+            transport_a.close()
+            await asyncio.sleep(0)
+
+
+def test_resource_update_from_unknown_peer_is_rejected() -> None:
+    """Verify unknown peers cannot create registry entries through resource updates."""
+
+    node = Node(node_id="node-receiver")
+    registry = PeerRegistry()
+    discovery = PeerDiscovery(registry)
+    transport = Mock()
+
+    heartbeat = HeartbeatManager(
+        node_id=node.node_id,
+        transport=transport,
+        peer_registry=registry,
+    )
+
+    message = Message(
+        type=MessageType.RESOURCE_UPDATE,
+        sender_id="unknown-node",
+        payload={
+            "cpu_percent": 20.0,
+            "ram_percent": 50.0,
+            "ram_total_mb": 8192.0,
+            "ram_available_mb": 4096.0,
+            "timestamp": "2026-12-04T06:00:00+00:00",
+        },
+    )
+
+    handle_message(
+        message,
+        ("127.0.0.1", 9001),
+        transport,
+        node,
+        discovery,
+        heartbeat,
+        registry,
+    )
+
+    assert registry.get_peer("unknown-node") is None
+    assert len(registry) == 0
+
+
+def test_resource_update_from_unexpected_address_is_rejected() -> None:
+    """Verify registered peers cannot update resources from another endpoint."""
+
+    node = Node(node_id="node-receiver")
+    registry = PeerRegistry()
+    discovery = PeerDiscovery(registry)
+    transport = Mock()
+
+    heartbeat = HeartbeatManager(
+        node_id=node.node_id,
+        transport=transport,
+        peer_registry=registry,
+    )
+
+    registry.register_peer(
+        "known-node",
+        "127.0.0.1",
+        9001,
+        status=PeerStatus.ACTIVE,
+        last_seen=123.0,
+        cpu_percent=10.0,
+    )
+
+    message = Message(
+        type=MessageType.RESOURCE_UPDATE,
+        sender_id="known-node",
+        payload={
+            "cpu_percent": 80.0,
+            "ram_percent": 70.0,
+            "ram_total_mb": 8192.0,
+            "ram_available_mb": 2457.6,
+            "timestamp": "2026-12-04T06:00:00+00:00",
+        },
+    )
+
+    handle_message(
+        message,
+        ("127.0.0.1", 9002),
+        transport,
+        node,
+        discovery,
+        heartbeat,
+        registry,
+    )
+
+    peer = registry.get_peer("known-node")
+
+    assert peer is not None
+    assert peer.cpu_percent == 10.0
+    assert peer.last_seen == 123.0
