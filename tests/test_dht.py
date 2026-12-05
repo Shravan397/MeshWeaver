@@ -722,6 +722,7 @@ def test_nodes_response_rejects_unexpected_peer_and_endpoint() -> None:
             is False
         )
         assert not future.done()
+        assert dht.routing_table.find_peer("node-impostor") is None
 
         wrong_endpoint = create_nodes_message(
             sender_id="node-expected",
