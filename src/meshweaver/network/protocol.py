@@ -11,6 +11,7 @@ from typing import Any
 
 PROTOCOL_VERSION = 1
 MAX_PACKET_SIZE = 65507
+MAX_NODE_ID_INT = (1 << 160) - 1
 
 
 class MessageType(str, Enum):
@@ -22,6 +23,8 @@ class MessageType(str, Enum):
     TASK_RESULT = "TASK_RESULT"
     ERROR = "ERROR"
     RESOURCE_UPDATE = "RESOURCE_UPDATE"
+    FIND_NODE = "FIND_NODE"
+    NODES = "NODES"
 
 
 class ErrorCode(str, Enum):
@@ -96,6 +99,114 @@ class Message:
             "timestamp": self.timestamp,
             "payload": self.payload,
         }
+
+
+def _validate_dht_node_id(value: Any, field_name: str) -> None:
+    """Validate a DHT node ID (non-empty str or 160-bit non-negative int)."""
+    if isinstance(value, bool) or value is None:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"{field_name} must be a non-empty string or 160-bit integer",
+        )
+    if isinstance(value, int):
+        if not 0 <= value <= MAX_NODE_ID_INT:
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"{field_name} integer must be between 0 and {MAX_NODE_ID_INT}",
+            )
+        return
+    if isinstance(value, str):
+        if not value.strip():
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"{field_name} must be a non-empty string",
+            )
+        return
+    raise ProtocolValidationError(
+        ErrorCode.INVALID_PAYLOAD,
+        f"{field_name} must be a string or integer",
+    )
+
+
+def _validate_find_node_payload(payload: dict[str, Any]) -> None:
+    """Validate payload fields for a DHT FIND_NODE request."""
+    required_fields = {"target_id", "sender_id", "request_id"}
+    missing_fields = required_fields - payload.keys()
+    if missing_fields:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"FIND_NODE is missing fields: {', '.join(sorted(missing_fields))}",
+        )
+
+    _validate_dht_node_id(payload["target_id"], "target_id")
+    _validate_dht_node_id(payload["sender_id"], "sender_id")
+
+    request_id = payload["request_id"]
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "request_id must be a non-empty string",
+        )
+
+
+def _validate_nodes_payload(payload: dict[str, Any]) -> None:
+    """Validate payload fields for a DHT NODES response."""
+    required_fields = {"request_id", "nodes"}
+    missing_fields = required_fields - payload.keys()
+    if missing_fields:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"NODES is missing fields: {', '.join(sorted(missing_fields))}",
+        )
+
+    request_id = payload["request_id"]
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "request_id must be a non-empty string",
+        )
+
+    nodes = payload["nodes"]
+    if not isinstance(nodes, list):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "nodes must be a list",
+        )
+
+    for index, entry in enumerate(nodes):
+        if not isinstance(entry, dict):
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"nodes[{index}] must be a dictionary",
+            )
+        missing_peer_fields = {"node_id", "host", "port"} - entry.keys()
+        if missing_peer_fields:
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                (
+                    f"nodes[{index}] is missing fields: "
+                    f"{', '.join(sorted(missing_peer_fields))}"
+                ),
+            )
+        _validate_dht_node_id(entry["node_id"], f"nodes[{index}].node_id")
+
+        host = entry["host"]
+        if not isinstance(host, str) or not host.strip():
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"nodes[{index}].host must be a non-empty string",
+            )
+
+        port = entry["port"]
+        if (
+            isinstance(port, bool)
+            or not isinstance(port, int)
+            or not 1 <= port <= 65535
+        ):
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"nodes[{index}].port must be an integer between 1 and 65535",
+            )
 
 
 def _validate_resource_update_payload(payload: dict[str, Any]) -> None:
@@ -245,6 +356,45 @@ def validate_message(message: Message) -> None:
 
     if message_type == MessageType.RESOURCE_UPDATE.value:
         _validate_resource_update_payload(message.payload)
+    elif message_type == MessageType.FIND_NODE.value:
+        _validate_find_node_payload(message.payload)
+    elif message_type == MessageType.NODES.value:
+        _validate_nodes_payload(message.payload)
+
+
+def create_find_node_message(
+    sender_id: str,
+    target_id: str | int,
+    request_id: str | None = None,
+) -> Message:
+    """Build a validated DHT FIND_NODE request message."""
+    req_id = request_id if request_id is not None else str(uuid.uuid4())
+    return Message(
+        type=MessageType.FIND_NODE,
+        sender_id=sender_id,
+        message_id=req_id,
+        payload={
+            "target_id": target_id,
+            "sender_id": sender_id,
+            "request_id": req_id,
+        },
+    )
+
+
+def create_nodes_message(
+    sender_id: str,
+    request_id: str,
+    nodes: list[dict[str, Any]],
+) -> Message:
+    """Build a validated DHT NODES response message."""
+    return Message(
+        type=MessageType.NODES,
+        sender_id=sender_id,
+        payload={
+            "request_id": request_id,
+            "nodes": nodes,
+        },
+    )
 
 
 def encode_message(message: Message) -> bytes:

@@ -6,12 +6,23 @@ import asyncio
 import hashlib
 import logging
 import math
+import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, TypeAlias
 
 from .peer_registry import PeerRecord, PeerRegistry, PeerStatus
+from .protocol import (
+    Message,
+    MessageType,
+    ProtocolValidationError,
+    create_find_node_message,
+    create_nodes_message,
+    encode_message,
+    validate_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +150,10 @@ def _validate_peer_record(peer: PeerRecord) -> PeerRecord:
     return peer
 
 
-def coerce_peer_record(raw_peer: Any) -> PeerRecord:
+def coerce_peer_record(
+    raw_peer: Any,
+    default_status: PeerStatus = PeerStatus.ACTIVE,
+) -> PeerRecord:
     """Convert a PeerRecord or raw dictionary into a validated PeerRecord."""
     if isinstance(raw_peer, PeerRecord):
         return _validate_peer_record(replace(raw_peer))
@@ -153,8 +167,12 @@ def coerce_peer_record(raw_peer: Any) -> PeerRecord:
             f"peer entry missing required fields: {', '.join(sorted(missing))}"
         )
 
+    normalized = dict(raw_peer)
+    if "status" not in normalized:
+        normalized["status"] = default_status
+
     try:
-        record = PeerRecord.from_dict(raw_peer)
+        record = PeerRecord.from_dict(normalized)
     except (KeyError, TypeError, ValueError) as exc:
         raise MalformedPeerError(f"invalid peer entry fields: {exc}") from exc
 
@@ -397,6 +415,7 @@ class KademliaDHT:
         query_peer_fn: PeerQueryFunc | None = None,
         lookup_timeout: float = DEFAULT_LOOKUP_TIMEOUT,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        transport: asyncio.DatagramTransport | None = None,
     ) -> None:
         self.local_node_id: NodeID = validate_node_id(local_node_id)
         self._local_int_id: int = node_id_to_int(self.local_node_id)
@@ -427,22 +446,32 @@ class KademliaDHT:
         self.lookup_timeout = float(lookup_timeout)
         self.max_iterations = max_iterations
         self.query_peer_fn = query_peer_fn
+        self.transport: asyncio.DatagramTransport | None = transport
+        self._pending_requests: dict[str, asyncio.Future[list[dict[str, Any]]]] = {}
         self.routing_table = RoutingTable(local_node_id=self.local_node_id, k=k)
 
         self.sync_from_registry()
+
+    def attach_transport(self, transport: asyncio.DatagramTransport | None) -> None:
+        """Attach or detach the async UDP DatagramTransport used for DHT RPCs."""
+        self.transport = transport
 
     def register_or_update_peer(
         self,
         peer: PeerRecord | dict[str, Any],
         sync_registry: bool = True,
+        allow_unverified: bool = False,
     ) -> bool:
         """Validate and insert/refresh a peer in the routing table and registry.
 
-        Inactive peers are removed rather than added. Self-entries and invalid
-        records are safely ignored. Returns True when stored in the routing table.
+        By default, inactive peers are removed rather than added. When
+        ``allow_unverified=True`` (for peers discovered indirectly via NODES
+        responses), unverified peers are retained as ``PeerStatus.INACTIVE``
+        without falsely marking them active before direct contact.
         """
+        default_status = PeerStatus.INACTIVE if allow_unverified else PeerStatus.ACTIVE
         try:
-            record = coerce_peer_record(peer)
+            record = coerce_peer_record(peer, default_status=default_status)
         except (
             MalformedPeerError,
             InvalidNodeIDError,
@@ -461,9 +490,22 @@ class KademliaDHT:
         if peer_int == self._local_int_id:
             return False
 
-        if record.status == PeerStatus.INACTIVE:
+        if record.status == PeerStatus.INACTIVE and not allow_unverified:
             self.remove_peer(record.node_id, remove_from_registry=False)
             return False
+
+        if isinstance(record.node_id, str):
+            existing_reg = self.registry.get_peer(record.node_id)
+            if (
+                existing_reg is not None
+                and existing_reg.status == PeerStatus.ACTIVE
+                and allow_unverified
+            ):
+                record = replace(
+                    record,
+                    status=PeerStatus.ACTIVE,
+                    last_seen=existing_reg.last_seen,
+                )
 
         inserted, _ = self.routing_table.upsert_peer(record)
         if sync_registry and isinstance(record.node_id, str):
@@ -512,12 +554,14 @@ class KademliaDHT:
         """Synchronize routing table entries with the attached PeerRegistry.
 
         Active registry peers are inserted/updated into K-buckets; inactive
-        registry peers are pruned from K-buckets. Returns active peers synced.
+        registry peers are preserved if already tracked in K-buckets or pruned
+        when explicitly marked inactive. Returns active peers synced.
         """
         synced = 0
         for peer in self.registry.get_all_peers():
             if peer.status == PeerStatus.INACTIVE:
-                self.routing_table.remove_peer(peer.node_id)
+                if not self.routing_table.find_peer(peer.node_id):
+                    self.routing_table.remove_peer(peer.node_id)
             elif self.register_or_update_peer(peer, sync_registry=False):
                 synced += 1
         return synced
@@ -530,6 +574,151 @@ class KademliaDHT:
         """Sync registry state and return closest local peers to ``target_id``."""
         self.sync_from_registry()
         return self.routing_table.get_closest_peers(target_id=target_id, count=count)
+
+    def handle_find_node(
+        self,
+        message: Message,
+        addr: tuple[str, int],
+        transport: asyncio.DatagramTransport | None = None,
+    ) -> Message:
+        """Process an incoming FIND_NODE request and send/return a NODES response."""
+        validate_message(message)
+        if message.type != MessageType.FIND_NODE:
+            raise ProtocolValidationError(
+                reason=f"Expected FIND_NODE message, got {message.type}"
+            )
+
+        target_id: NodeID = message.payload["target_id"]
+        request_id: str = message.payload["request_id"]
+        requester_id: NodeID = message.payload["sender_id"]
+
+        validate_node_id(target_id)
+        validate_node_id(requester_id)
+
+        if (
+            isinstance(requester_id, str)
+            and node_id_to_int(requester_id) != self._local_int_id
+        ):
+            self.register_or_update_peer(
+                PeerRecord(
+                    node_id=requester_id,
+                    host=addr[0],
+                    port=addr[1],
+                    status=PeerStatus.ACTIVE,
+                    last_seen=time.time(),
+                ),
+                sync_registry=True,
+            )
+
+        closest = self.routing_table.find_closest_nodes(
+            target_id=target_id,
+            count=self.routing_table.k,
+        )
+        requester_int = node_id_to_int(requester_id)
+        serialized_nodes = [
+            {
+                "node_id": peer.node_id,
+                "host": peer.host,
+                "port": peer.port,
+            }
+            for peer in closest
+            if node_id_to_int(peer.node_id) != requester_int
+        ]
+
+        response = create_nodes_message(
+            sender_id=str(self.local_node_id),
+            request_id=request_id,
+            nodes=serialized_nodes,
+        )
+
+        active_transport = transport if transport is not None else self.transport
+        if active_transport is not None and not active_transport.is_closing():
+            active_transport.sendto(encode_message(response), addr)
+
+        return response
+
+    def handle_nodes_response(
+        self,
+        message: Message,
+        addr: tuple[str, int] | None = None,
+    ) -> bool:
+        """Resolve an in-flight FIND_NODE future from a validated NODES response."""
+        validate_message(message)
+        if message.type != MessageType.NODES:
+            raise ProtocolValidationError(
+                reason=f"Expected NODES message, got {message.type}"
+            )
+
+        request_id: str = message.payload["request_id"]
+        nodes: list[dict[str, Any]] = message.payload["nodes"]
+
+        if addr is not None and node_id_to_int(message.sender_id) != self._local_int_id:
+            self.register_or_update_peer(
+                PeerRecord(
+                    node_id=message.sender_id,
+                    host=addr[0],
+                    port=addr[1],
+                    status=PeerStatus.ACTIVE,
+                    last_seen=time.time(),
+                ),
+                sync_registry=True,
+            )
+
+        future = self._pending_requests.get(request_id)
+        if future is None or future.done():
+            return False
+
+        future.set_result(list(nodes))
+        return True
+
+    def handle_message(
+        self,
+        message: Message,
+        addr: tuple[str, int],
+        transport: asyncio.DatagramTransport | None = None,
+    ) -> Message | None:
+        """Dispatch incoming DHT protocol messages (FIND_NODE / NODES)."""
+        if not isinstance(message, Message):
+            return None
+        if message.type == MessageType.FIND_NODE:
+            return self.handle_find_node(message, addr, transport=transport)
+        if message.type == MessageType.NODES:
+            self.handle_nodes_response(message, addr=addr)
+            return None
+        return None
+
+    async def query_peer_over_network(
+        self,
+        peer: PeerRecord,
+        target_id: NodeID,
+    ) -> list[dict[str, Any]]:
+        """Send a FIND_NODE UDP request to ``peer`` and await its NODES response."""
+        if self.transport is None or self.transport.is_closing():
+            raise ConnectionError("UDP transport is not attached or is closing")
+
+        loop = asyncio.get_running_loop()
+        request_id = str(uuid.uuid4())
+        request_msg = create_find_node_message(
+            sender_id=str(self.local_node_id),
+            target_id=target_id,
+            request_id=request_id,
+        )
+        encoded = encode_message(request_msg)
+
+        future: asyncio.Future[list[dict[str, Any]]] = loop.create_future()
+        self._pending_requests[request_id] = future
+
+        try:
+            self.transport.sendto(encoded, (peer.host, peer.port))
+            raw_nodes = await asyncio.wait_for(future, timeout=self.lookup_timeout)
+        finally:
+            self._pending_requests.pop(request_id, None)
+
+        self.register_or_update_peer(
+            replace(peer, status=PeerStatus.ACTIVE, last_seen=time.time()),
+            sync_registry=True,
+        )
+        return raw_nodes
 
     async def _query_single_peer(
         self,
@@ -550,7 +739,17 @@ class KademliaDHT:
         valid_peers: list[PeerRecord] = []
         for item in raw_results:
             try:
-                candidate = coerce_peer_record(item)
+                if (
+                    isinstance(item, dict)
+                    and item.get("status") == PeerStatus.INACTIVE.value
+                ):
+                    continue
+                if isinstance(item, PeerRecord) and item.status == PeerStatus.INACTIVE:
+                    continue
+                candidate = coerce_peer_record(
+                    item,
+                    default_status=PeerStatus.INACTIVE,
+                )
             except (
                 MalformedPeerError,
                 InvalidNodeIDError,
@@ -566,8 +765,6 @@ class KademliaDHT:
 
             if node_id_to_int(candidate.node_id) == self._local_int_id:
                 continue
-            if candidate.status == PeerStatus.INACTIVE:
-                continue
             valid_peers.append(candidate)
 
         return valid_peers
@@ -582,15 +779,12 @@ class KademliaDHT:
         """Perform iterative Kademlia peer lookup for ``target_id``.
 
         Seeds candidates from the local routing table and PeerRegistry. When an
-        async ``query_fn`` transport callback is configured, iteratively queries
-        up to ``alpha`` unqueried closest peers per round, merges valid newly
-        discovered peers into the routing table and registry, and terminates
-        once all closest ``k`` candidates have been queried or ``max_iterations``
-        is reached.
-
-        If no network query callback is supplied (because ``protocol.py`` does
-        not yet define DHT FIND_NODE/NODES messages), returns the local routing
-        table result with ``network_queried=False``.
+        async ``query_fn`` transport callback or attached UDP ``transport`` is
+        configured, iteratively queries up to ``alpha`` unqueried closest peers
+        per round, merges valid newly discovered peers into the routing table
+        and registry (without marking unverified peers as ACTIVE), and
+        terminates once all closest ``k`` candidates have been queried or
+        ``max_iterations`` is reached.
         """
         target_int = node_id_to_int(target_id)
         k_limit = self.routing_table.k if count is None else count
@@ -610,7 +804,17 @@ class KademliaDHT:
         if k_limit == 0:
             return LookupResult(target_id=target_id)
 
-        active_query_fn = query_fn if query_fn is not None else self.query_peer_fn
+        active_query_fn: PeerQueryFunc | None = (
+            query_fn
+            if query_fn is not None
+            else (
+                self.query_peer_fn
+                if self.query_peer_fn is not None
+                else (
+                    self.query_peer_over_network if self.transport is not None else None
+                )
+            )
+        )
         initial_peers = self.routing_table.find_closest_nodes(
             target_id=target_id,
             count=k_limit,
@@ -680,7 +884,11 @@ class KademliaDHT:
                     if disc_key not in shortlist:
                         discovered_count += 1
                     shortlist[disc_key] = discovered
-                    self.register_or_update_peer(discovered, sync_registry=True)
+                    self.register_or_update_peer(
+                        discovered,
+                        sync_registry=True,
+                        allow_unverified=True,
+                    )
 
         return LookupResult(
             target_id=target_id,

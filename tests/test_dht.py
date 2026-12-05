@@ -22,6 +22,16 @@ from meshweaver.network.dht import (
     xor_distance,
 )
 from meshweaver.network.peer_registry import PeerRecord, PeerRegistry, PeerStatus
+from meshweaver.network.protocol import (
+    Message,
+    MessageType,
+    ProtocolValidationError,
+    create_find_node_message,
+    create_nodes_message,
+    decode_message,
+    encode_message,
+)
+from meshweaver.network.udp import start_udp_listener
 
 
 def make_peer(
@@ -571,3 +581,205 @@ def test_distributed_lookup_respects_max_iterations_guard() -> None:
 
     assert result.iterations == 3
     assert len(result.queried_peer_ids) == 3
+
+
+def test_find_node_message_encode_decode_and_validation() -> None:
+    msg = create_find_node_message(
+        sender_id="node-alpha",
+        target_id="node-target-123",
+        request_id="req-001",
+    )
+    decoded = decode_message(encode_message(msg))
+    assert decoded.type == MessageType.FIND_NODE
+    assert decoded.sender_id == "node-alpha"
+    assert decoded.payload == {
+        "target_id": "node-target-123",
+        "sender_id": "node-alpha",
+        "request_id": "req-001",
+    }
+
+    with pytest.raises(ProtocolValidationError):
+        Message(
+            type=MessageType.FIND_NODE,
+            sender_id="node-alpha",
+            payload={"target_id": "node-target-123", "sender_id": "node-alpha"},
+        )
+
+    with pytest.raises(ProtocolValidationError):
+        Message(
+            type=MessageType.FIND_NODE,
+            sender_id="node-alpha",
+            payload={
+                "target_id": "   ",
+                "sender_id": "node-alpha",
+                "request_id": "req-002",
+            },
+        )
+
+
+def test_nodes_message_encode_decode_and_validation() -> None:
+    msg = create_nodes_message(
+        sender_id="node-beta",
+        request_id="req-001",
+        nodes=[
+            {"node_id": "node-gamma", "host": "127.0.0.1", "port": 9003},
+            {"node_id": "node-delta", "host": "127.0.0.1", "port": 9004},
+        ],
+    )
+    decoded = decode_message(encode_message(msg))
+    assert decoded.type == MessageType.NODES
+    assert decoded.payload["request_id"] == "req-001"
+    assert len(decoded.payload["nodes"]) == 2
+
+    with pytest.raises(ProtocolValidationError):
+        create_nodes_message(
+            sender_id="node-beta",
+            request_id="req-001",
+            nodes=[{"node_id": "node-bad", "host": "127.0.0.1", "port": 70000}],
+        )
+
+    with pytest.raises(ProtocolValidationError):
+        create_nodes_message(
+            sender_id="node-beta",
+            request_id="req-001",
+            nodes=[{"node_id": "node-bad", "port": 9005}],
+        )
+
+    with pytest.raises(ProtocolValidationError):
+        create_nodes_message(
+            sender_id="node-beta",
+            request_id="req-001",
+            nodes=["not-a-peer-dict"],  # type: ignore[list-item]
+        )
+
+
+async def _spawn_dht_node(
+    node_id: str,
+    lookup_timeout: float = 0.25,
+) -> tuple[KademliaDHT, asyncio.DatagramTransport, int]:
+    dht = KademliaDHT(local_node_id=node_id, lookup_timeout=lookup_timeout)
+    transport, _ = await start_udp_listener(
+        host="127.0.0.1",
+        port=0,
+        decoder=decode_message,
+        message_handler=lambda msg, addr, tr: dht.handle_message(msg, addr, tr),
+    )
+    dht.attach_transport(transport)
+    port = transport.get_extra_info("sockname")[1]
+    return dht, transport, port
+
+
+def test_udp_two_node_and_multihop_peer_lookup() -> None:
+    async def scenario() -> None:
+        dht_a, tr_a, _ = await _spawn_dht_node("node-a")
+        dht_b, tr_b, port_b = await _spawn_dht_node("node-b")
+        dht_c, tr_c, port_c = await _spawn_dht_node("node-c")
+        dht_d, tr_d, port_d = await _spawn_dht_node("node-d")
+
+        try:
+            dht_a.register_or_update_peer(
+                PeerRecord(node_id="node-b", host="127.0.0.1", port=port_b)
+            )
+            dht_b.register_or_update_peer(
+                PeerRecord(node_id="node-c", host="127.0.0.1", port=port_c)
+            )
+            dht_c.register_or_update_peer(
+                PeerRecord(node_id="node-d", host="127.0.0.1", port=port_d)
+            )
+
+            result = await dht_a.lookup_peers(target_id="node-d")
+
+            assert result.network_queried is True
+            assert result.failed_peer_ids == []
+            found_ids = [p.node_id for p in result.peers]
+            assert found_ids == sorted(
+                found_ids,
+                key=lambda nid: xor_distance("node-d", nid),
+            )
+            assert "node-b" in found_ids
+            assert "node-c" in found_ids
+            assert "node-d" in found_ids
+            assert result.discovered_count >= 2
+
+            assert dht_a.routing_table.find_peer("node-d") is not None
+            reg_d = dht_a.registry.get_peer("node-d")
+            assert reg_d is not None
+            assert reg_d.port == port_d
+        finally:
+            for tr in (tr_a, tr_b, tr_c, tr_d):
+                tr.close()
+
+    asyncio.run(scenario())
+
+
+def test_udp_lookup_handles_timeout_and_continues_with_healthy_peers() -> None:
+    async def scenario() -> None:
+        dht_a, tr_a, _ = await _spawn_dht_node("node-a", lookup_timeout=0.08)
+        dht_b, tr_b, port_b = await _spawn_dht_node("node-b", lookup_timeout=0.08)
+        dht_c, tr_c, port_c = await _spawn_dht_node("node-c", lookup_timeout=0.08)
+
+        dead_tr, _ = await start_udp_listener(host="127.0.0.1", port=0)
+        dead_port = dead_tr.get_extra_info("sockname")[1]
+        dead_tr.close()
+
+        try:
+            dht_a.register_or_update_peer(
+                PeerRecord(node_id="node-dead", host="127.0.0.1", port=dead_port)
+            )
+            dht_a.register_or_update_peer(
+                PeerRecord(node_id="node-b", host="127.0.0.1", port=port_b)
+            )
+            dht_b.register_or_update_peer(
+                PeerRecord(node_id="node-c", host="127.0.0.1", port=port_c)
+            )
+            dht_b.register_or_update_peer(
+                PeerRecord(node_id="node-ghost", host="127.0.0.1", port=59999)
+            )
+
+            result = await dht_a.lookup_peers(target_id="node-c")
+
+            assert result.network_queried is True
+            assert "node-dead" in result.failed_peer_ids
+            assert "node-ghost" in result.failed_peer_ids
+            assert any(p.node_id == "node-c" for p in result.peers)
+
+            ghost_record = dht_a.registry.get_peer("node-ghost")
+            assert ghost_record is not None
+            assert ghost_record.status == PeerStatus.INACTIVE
+        finally:
+            for tr in (tr_a, tr_b, tr_c):
+                tr.close()
+
+    asyncio.run(scenario())
+
+
+def test_udp_lookup_deduplicates_and_respects_max_iterations() -> None:
+    async def scenario() -> None:
+        dht_a, tr_a, _ = await _spawn_dht_node("node-a", lookup_timeout=0.15)
+        dht_b, tr_b, port_b = await _spawn_dht_node("node-b", lookup_timeout=0.15)
+        dht_c, tr_c, port_c = await _spawn_dht_node("node-c", lookup_timeout=0.15)
+
+        try:
+            dht_a.register_or_update_peer(
+                PeerRecord(node_id="node-b", host="127.0.0.1", port=port_b)
+            )
+            dht_b.register_or_update_peer(
+                PeerRecord(node_id="node-c", host="127.0.0.1", port=port_c)
+            )
+
+            bounded = await dht_a.lookup_peers(
+                target_id="node-c",
+                max_iterations=1,
+            )
+            assert bounded.iterations == 1
+            assert bounded.queried_peer_ids == ["node-b"]
+            assert dht_a.routing_table.peer_count() == 2
+
+            converged = await dht_a.lookup_peers(target_id="node-c")
+            assert converged.network_queried is True
+            assert dht_a.routing_table.peer_count() == 2
+        finally:
+            for tr in (tr_a, tr_b, tr_c):
+                tr.close()
+
+    asyncio.run(scenario())
