@@ -18,6 +18,7 @@ from meshweaver.network.dht import (
     MalformedPeerError,
     RoutingTable,
     SelfNodeError,
+    _PendingRequest,
     node_id_to_int,
     xor_distance,
 )
@@ -99,7 +100,7 @@ def test_invalid_node_ids_rejected(bad_id: object) -> None:
 
 
 def test_deterministic_node_id_conversion() -> None:
-    """6. Converting the same string or integer node ID is deterministic."""
+    """Converting the same string or integer node ID is deterministic."""
     first = node_id_to_int("node-1234abcd")
     second = node_id_to_int("node-1234abcd")
     assert first == second
@@ -135,7 +136,11 @@ def test_kbucket_add_multiple_peers() -> None:
         bucket.add(make_peer(f"node-{idx}", port=9000 + idx))
 
     assert len(bucket) == 3
-    assert [p.node_id for p in bucket.get_peers()] == ["node-0", "node-1", "node-2"]
+    assert [p.node_id for p in bucket.get_peers()] == [
+        "node-0",
+        "node-1",
+        "node-2",
+    ]
 
 
 def test_kbucket_reject_duplicate_insertion() -> None:
@@ -201,7 +206,11 @@ def test_kbucket_most_recently_seen_ordering() -> None:
 
     bucket.update(make_peer("node-1", port=9011))
 
-    assert [p.node_id for p in bucket.get_peers()] == ["node-2", "node-3", "node-1"]
+    assert [p.node_id for p in bucket.get_peers()] == [
+        "node-2",
+        "node-3",
+        "node-1",
+    ]
 
 
 def test_kbucket_rejects_malformed_peer() -> None:
@@ -339,7 +348,7 @@ def test_closest_peers_sorted_by_ascending_xor_distance() -> None:
 
 
 def test_closest_peers_respects_count_limit() -> None:
-    """27. Lookup returns at most ``count`` peers."""
+    """27. Lookup returns at most count peers."""
     table = RoutingTable(local_node_id=0)
     for pid in (1, 2, 4, 8, 16):
         table.add_peer(make_peer(pid))
@@ -502,7 +511,9 @@ def test_distributed_lookup_ignores_malformed_responses() -> None:
             make_peer(10, port=9010),
         ]
 
-    result = asyncio.run(dht.lookup_peers(target_id=10, query_fn=mock_query))  # type: ignore[arg-type]
+    result = asyncio.run(
+        dht.lookup_peers(target_id=10, query_fn=mock_query)  # type: ignore[arg-type]
+    )
 
     assert 8 in result.failed_peer_ids
     assert [p.node_id for p in result.peers] == [10, 8, 9]
@@ -651,6 +662,106 @@ def test_nodes_message_encode_decode_and_validation() -> None:
             request_id="req-001",
             nodes=["not-a-peer-dict"],  # type: ignore[list-item]
         )
+
+
+def test_find_node_rejects_mismatched_sender_identity() -> None:
+    """Reject a FIND_NODE payload identity that differs from its outer sender."""
+    dht = KademliaDHT(local_node_id="node-local")
+
+    message = Message(
+        type=MessageType.FIND_NODE,
+        sender_id="node-outer",
+        payload={
+            "target_id": "node-target",
+            "sender_id": "node-payload",
+            "request_id": "req-mismatch",
+        },
+    )
+
+    with pytest.raises(
+        ProtocolValidationError,
+        match="does not match",
+    ):
+        dht.handle_find_node(
+            message,
+            ("127.0.0.1", 9001),
+        )
+
+
+def test_nodes_response_rejects_unexpected_peer_and_endpoint() -> None:
+    """Reject NODES responses from an unexpected peer or UDP endpoint."""
+
+    async def scenario() -> None:
+        dht = KademliaDHT(local_node_id="node-local")
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[list[dict]] = loop.create_future()
+
+        request_id = "req-auth-check"
+
+        dht._pending_requests[request_id] = _PendingRequest(
+            future=future,
+            expected_peer_id="node-expected",
+            expected_endpoints=frozenset(
+                {
+                    ("127.0.0.1", 9001),
+                }
+            ),
+        )
+
+        wrong_peer = create_nodes_message(
+            sender_id="node-impostor",
+            request_id=request_id,
+            nodes=[],
+        )
+
+        assert (
+            dht.handle_nodes_response(
+                wrong_peer,
+                ("127.0.0.1", 9001),
+            )
+            is False
+        )
+        assert not future.done()
+        assert dht.routing_table.find_peer("node-impostor") is None
+
+        wrong_endpoint = create_nodes_message(
+            sender_id="node-expected",
+            request_id=request_id,
+            nodes=[],
+        )
+
+        assert (
+            dht.handle_nodes_response(
+                wrong_endpoint,
+                ("127.0.0.1", 9002),
+            )
+            is False
+        )
+        assert not future.done()
+
+        assert (
+            dht.handle_nodes_response(
+                wrong_endpoint,
+                None,
+            )
+            is False
+        )
+        assert not future.done()
+
+        assert (
+            dht.handle_nodes_response(
+                wrong_endpoint,
+                ("127.0.0.1", 9001),
+            )
+            is True
+        )
+
+        assert future.done()
+        assert await future == []
+
+        dht._pending_requests.pop(request_id, None)
+
+    asyncio.run(scenario())
 
 
 async def _spawn_dht_node(
