@@ -1,4 +1,3 @@
-
 import argparse
 import asyncio
 import json
@@ -10,6 +9,7 @@ from .monitoring.resource_monitor import (
     ResourceMonitorError,
     ResourceSnapshot,
 )
+from .network.dht import KademliaDHT
 from .network.discovery import PeerDiscovery
 from .network.heartbeat import HeartbeatManager
 from .network.peer_registry import PeerRegistry, PeerStatus
@@ -159,6 +159,34 @@ async def probe_bootstrap_peers_loop(
             logging.debug("Bootstrap probe PING sent to %s:%s", host, port)
 
 
+async def dht_lookup_loop(
+    dht: KademliaDHT,
+    node_id: str,
+    interval: float,
+) -> None:
+    """Periodically synchronize peers and perform network-level DHT lookups."""
+    while True:
+        try:
+            dht.sync_from_registry()
+            if dht.routing_table.peer_count() > 0:
+                result = await dht.lookup_peers(target_id=node_id)
+                logging.info(
+                    "DHT lookup completed: %d peers, %d queried, "
+                    "%d failed, %d newly discovered, %d iterations",
+                    len(result.peers),
+                    len(result.queried_peer_ids),
+                    len(result.failed_peer_ids),
+                    result.discovered_count,
+                    result.iterations,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("DHT lookup cycle failed.")
+
+        await asyncio.sleep(interval)
+
+
 async def monitor_peer_status(peer_registry: PeerRegistry) -> None:
     """Log peer status changes detected in the registry."""
     previous_statuses: dict[str, str] = {}
@@ -223,14 +251,28 @@ def handle_message(
     heartbeat_manager: HeartbeatManager,
     peer_registry: PeerRegistry,
     task_executor: TaskExecutor | None = None,
+    dht: KademliaDHT | None = None,
 ) -> None:
     """Handle incoming MeshWeaver messages."""
     if message.sender_id == node.node_id:
         logging.debug("Ignoring message from this node.")
         return
 
+    if message.type in ("FIND_NODE", "NODES"):
+        if dht is not None:
+            dht.handle_message(message, addr, transport)
+        else:
+            logging.warning(
+                "Ignoring DHT message because DHT is not initialized."
+            )
+        return
+
     if message.type in ("PING", "PONG"):
         peer = discovery.handle_discovery_message(message, addr)
+
+        if dht is not None:
+            dht.sync_from_registry()
+
         logging.info(
             "Peer discovered/updated: %s at %s:%s",
             peer.node_id,
@@ -255,7 +297,9 @@ def handle_message(
                 rtt,
             )
         else:
-            logging.info("PONG received; no matching heartbeat request was pending.")
+            logging.info(
+                "PONG received; no matching heartbeat request was pending."
+            )
 
     elif message.type == "RESOURCE_UPDATE":
         peer = peer_registry.get_peer(message.sender_id)
@@ -336,6 +380,7 @@ async def run_node(
     transport = None
     heartbeat_manager = None
     task_executor = None
+    dht: KademliaDHT | None = None
     background_tasks: list[asyncio.Task[None]] = []
 
     try:
@@ -353,6 +398,7 @@ async def run_node(
                     heartbeat_manager,
                     peer_registry,
                     task_executor,
+                    dht,
                 )
                 if heartbeat_manager is not None
                 else None
@@ -362,6 +408,13 @@ async def run_node(
         address = transport.get_extra_info("sockname")
         loop = asyncio.get_running_loop()
         heartbeat_transport = ThreadSafeUDPTransport(loop, transport)
+
+        dht = KademliaDHT(
+            local_node_id=node.node_id,
+            registry=peer_registry,
+            transport=transport,
+        )
+        logging.info("Kademlia DHT initialized.")
 
         heartbeat_manager = HeartbeatManager(
             node_id=node.node_id,
@@ -450,6 +503,17 @@ async def run_node(
                 asyncio.create_task(dispatch_tasks_loop(task_executor)),
             ]
         )
+
+        background_tasks.append(
+            asyncio.create_task(
+                dht_lookup_loop(
+                    dht,
+                    node.node_id,
+                    config.heartbeat_interval_seconds,
+                )
+            )
+        )
+
         if config.bootstrap_peers:
             background_tasks.append(
                 asyncio.create_task(
@@ -463,7 +527,10 @@ async def run_node(
                 )
             )
 
-        logging.info("Peer status, CPU/RAM monitoring, and task dispatcher started.")
+        logging.info(
+            "Peer status, CPU/RAM monitoring, task dispatcher, "
+            "and DHT lookup started."
+        )
 
         print("\nWaiting for incoming messages...")
         print("Press CTRL+C to stop.\n")
@@ -483,6 +550,9 @@ async def run_node(
                 await task
             except asyncio.CancelledError:
                 pass
+
+        if dht is not None:
+            dht.attach_transport(None)
 
         if transport is not None:
             transport.close()
