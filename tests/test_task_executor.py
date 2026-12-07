@@ -417,3 +417,26 @@ def test_dispatch_uses_configured_heartbeat_timeout() -> None:
         assert task.status == TaskStatus.RUNNING
 
     asyncio.run(run_test())
+def test_execute_assigned_task_rejects_invalid_payload() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        executor = TaskExecutor("node-worker", DummyTransport(), registry)
+
+        message = Message(
+            type=MessageType.TASK_ASSIGN,
+            sender_id="node-coord",
+            payload={
+                "task_id": "invalid-1",
+                "task_type": "echo",
+                "payload": "not-a-dictionary",
+                "assignment_attempt": 1,
+            },
+        )
+
+        reply = await executor.execute_assigned_task(message)
+
+        assert reply.type == MessageType.TASK_RESULT
+        assert reply.payload["status"] == TaskStatus.FAILED.value
+        assert "payload" in reply.payload["error"].lower()
+
+    asyncio.run(run_test())

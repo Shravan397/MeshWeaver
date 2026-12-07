@@ -90,3 +90,21 @@ def verify_task_hash(serialized_data: bytes, expected_hash: str) -> bool:
     actual_hash = generate_task_hash(serialized_data)
 
     return hmac.compare_digest(actual_hash, expected_hash)
+
+
+def serialize_result(result: Any) -> bytes:
+    """Serialize an execution result."""
+    return _get_cloudpickle().dumps(result)
+
+
+def deserialize_result(serialized_data: bytes) -> Any:
+    """Deserialize an execution result."""
+    if not isinstance(serialized_data, bytes):
+        raise TypeError("serialized_data must be bytes")
+
+    serializer = _get_cloudpickle()
+
+    try:
+        return serializer.loads(serialized_data)
+    except Exception as exc:
+        raise ValueError("Invalid or malformed serialized result") from exc

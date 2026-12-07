@@ -3,8 +3,10 @@ import hashlib
 import pytest
 
 from meshweaver.tasks.serializer import (
+   deserialize_result,
     deserialize_task,
     generate_task_hash,
+    serialize_result,
     serialize_task,
     verify_task_hash,
 )
@@ -134,3 +136,31 @@ def test_verify_correct_hash():
     expected_hash = hashlib.sha256(serialized_data).hexdigest()
 
     assert verify_task_hash(serialized_data, expected_hash) is True
+
+
+def test_serialize_deserialize_result():
+    result = {"total": 30, "status": "success"}
+
+    serialized_result = serialize_result(result)
+    deserialized_result = deserialize_result(serialized_result)
+
+    assert deserialized_result == result
+
+
+def test_serialize_deserialize_complex_result():
+    result = [[1, 2], [3, 4]]
+
+    serialized_result = serialize_result(result)
+    deserialized_result = deserialize_result(serialized_result)
+
+    assert deserialized_result == result
+
+
+def test_deserialize_result_non_bytes_input():
+    with pytest.raises(TypeError, match="serialized_data must be bytes"):
+        deserialize_result("invalid")
+
+
+def test_deserialize_invalid_result():
+    with pytest.raises(ValueError, match="Invalid or malformed"):
+        deserialize_result(b"invalid result data")

@@ -13,9 +13,45 @@ from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
 from meshweaver.network.protocol import Message, MessageType, encode_message
 from meshweaver.tasks.queue import TaskQueue
 from meshweaver.tasks.scheduler import select_best_peer
+from meshweaver.tasks.serializer import (
+    deserialize_task,
+    serialize_result,
+    verify_task_hash,
+)
 from meshweaver.tasks.task import Task, TaskStatus
 
 TaskHandler = Callable[[dict[str, Any]], Any | Awaitable[Any]]
+
+
+async def execute_serialized_task(
+    serialized_data: bytes,
+    expected_hash: str,
+) -> bytes:
+    """Verify, deserialize, execute a task, and serialize its result."""
+
+    if not verify_task_hash(serialized_data, expected_hash):
+        raise ValueError("Task hash verification failed")
+
+    function, args, kwargs = deserialize_task(serialized_data)
+
+    try:
+        outcome = function(*args, **kwargs)
+
+        if inspect.isawaitable(outcome):
+            outcome = await outcome
+
+        result = {
+            "status": TaskStatus.COMPLETED.value,
+            "result": outcome,
+        }
+
+    except Exception as exc:
+        result = {
+            "status": TaskStatus.FAILED.value,
+            "error": str(exc),
+        }
+
+    return serialize_result(result)
 
 
 def default_task_handlers() -> dict[str, TaskHandler]:
@@ -140,7 +176,7 @@ class TaskExecutor:
         """Run an incoming TASK_ASSIGN and build a TASK_RESULT message."""
         task_id = message.payload.get("task_id")
         task_type = message.payload.get("task_type")
-        task_payload = message.payload.get("payload", {})
+        task_payload = message.payload.get("payload")
         attempt = message.payload.get("assignment_attempt")
 
         result_payload: dict[str, Any] = {
@@ -151,6 +187,7 @@ class TaskExecutor:
         if (
             not isinstance(task_id, str)
             or not isinstance(task_type, str)
+            or not isinstance(task_payload, dict)
             or isinstance(attempt, bool)
             or not isinstance(attempt, int)
             or attempt < 1
@@ -180,11 +217,8 @@ class TaskExecutor:
                 sender_id=self.node_id,
                 payload=result_payload,
             )
-
         try:
-            outcome = handler(
-                task_payload if isinstance(task_payload, dict) else {}
-            )
+            outcome = handler(task_payload)
             if inspect.isawaitable(outcome):
                 outcome = await outcome
 
