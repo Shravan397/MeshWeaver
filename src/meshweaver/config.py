@@ -26,7 +26,9 @@ def _validate_host(host: str, field_name: str) -> None:
     hostname = host[:-1] if host.endswith(".") else host
     labels = hostname.split(".")
 
-    valid_label = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+    valid_label = re.compile(
+        r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+    )
 
     if not hostname or any(not valid_label.fullmatch(label) for label in labels):
         raise ValueError(f"{field_name} must be a valid IP address or hostname")
@@ -62,6 +64,7 @@ class NodeConfig:
 
     listen_host: str = "127.0.0.1"
     listen_port: int = 9000
+    tcp_listen_port: int = 0
     heartbeat_interval_seconds: float = 5.0
     heartbeat_timeout_seconds: float = 15.0
     bootstrap_peers: list[tuple[str, int]] = field(default_factory=list)
@@ -70,6 +73,15 @@ class NodeConfig:
         """Validate all configuration values after initialization."""
         _validate_host(self.listen_host, "listen_host")
         _validate_port(self.listen_port, "listen_port")
+
+        if (
+            not isinstance(self.tcp_listen_port, int)
+            or isinstance(self.tcp_listen_port, bool)
+            or not 0 <= self.tcp_listen_port <= 65535
+        ):
+            raise ValueError(
+                "tcp_listen_port must be an integer between 0 and 65535"
+            )
 
         _validate_positive_number(
             self.heartbeat_interval_seconds,
