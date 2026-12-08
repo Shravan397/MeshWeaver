@@ -9,11 +9,20 @@ from .protocol import Message, validate_message
 class PeerDiscovery:
     """Discover peers and maintain their latest network addresses."""
 
-    def __init__(self, registry: PeerRegistry) -> None:
+    def __init__(self, registry: PeerRegistry, dht: object | None = None) -> None:
         if not isinstance(registry, PeerRegistry):
             raise TypeError("registry must be a PeerRegistry instance")
 
         self.registry = registry
+        self.dht = dht
+
+    def attach_dht(self, dht: object | None) -> None:
+        """Attach or detach a KademliaDHT instance to keep in sync."""
+        self.dht = dht
+
+    def _sync_dht(self) -> None:
+        if self.dht is not None and hasattr(self.dht, "sync_from_registry"):
+            self.dht.sync_from_registry()
 
     @staticmethod
     def _validate_address(address: tuple[str, int]) -> tuple[str, int]:
@@ -52,12 +61,14 @@ class PeerDiscovery:
         if existing_peer is not None:
             return self.handle_duplicate_peer(message, (host, port))
 
-        return self.registry.register_peer(
+        registered = self.registry.register_peer(
             node_id=message.sender_id,
             host=host,
             port=port,
             status=PeerStatus.ACTIVE,
         )
+        self._sync_dht()
+        return registered
 
     def handle_duplicate_peer(
         self,
@@ -82,13 +93,16 @@ class PeerDiscovery:
         )
 
         if updated_peer is None:
-            return self.registry.register_peer(
+            registered = self.registry.register_peer(
                 node_id=message.sender_id,
                 host=host,
                 port=port,
                 status=PeerStatus.ACTIVE,
             )
+            self._sync_dht()
+            return registered
 
+        self._sync_dht()
         return updated_peer
 
     def get_discovered_peers(self) -> list[PeerRecord]:
