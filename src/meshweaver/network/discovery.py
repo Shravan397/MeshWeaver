@@ -1,3 +1,4 @@
+
 """Peer discovery using the existing protocol and peer registry."""
 
 from __future__ import annotations
@@ -46,6 +47,8 @@ class PeerDiscovery:
         validate_message(message)
         host, port = self._validate_address(address)
 
+        tcp_port = message.payload.get("tcp_port")
+
         self.registry.evict_endpoint_duplicates(message.sender_id, host, port)
 
         existing_peer = self.registry.get_peer(message.sender_id)
@@ -57,6 +60,7 @@ class PeerDiscovery:
             host=host,
             port=port,
             status=PeerStatus.ACTIVE,
+            tcp_port=tcp_port,
         )
 
     def handle_duplicate_peer(
@@ -79,6 +83,7 @@ class PeerDiscovery:
             port=port,
             status=PeerStatus.ACTIVE,
             refresh_last_seen=True,
+            tcp_port=message.payload.get("tcp_port"),
         )
 
         if updated_peer is None:
@@ -87,6 +92,7 @@ class PeerDiscovery:
                 host=host,
                 port=port,
                 status=PeerStatus.ACTIVE,
+                tcp_port=message.payload.get("tcp_port"),
             )
 
         return updated_peer

@@ -11,6 +11,7 @@ from typing import Any
 from meshweaver.config import NodeConfig
 from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
 from meshweaver.network.protocol import Message, MessageType, encode_message
+from meshweaver.network.tcp import MeshWeaverTCPClient
 from meshweaver.tasks.queue import TaskQueue
 from meshweaver.tasks.scheduler import select_best_peer
 from meshweaver.tasks.task import Task, TaskStatus
@@ -58,6 +59,7 @@ class TaskExecutor:
         task_queue: TaskQueue | None = None,
         handlers: dict[str, TaskHandler] | None = None,
         config: NodeConfig | None = None,
+        tcp_client: MeshWeaverTCPClient | None = None,
     ) -> None:
         self.node_id = node_id
         self.transport = transport
@@ -67,6 +69,7 @@ class TaskExecutor:
         self.handlers: dict[str, TaskHandler] = (
             dict(handlers) if handlers is not None else default_task_handlers()
         )
+        self.tcp_client = tcp_client
         self._assigned_peers: dict[str, str] = {}
         self._assignment_attempts: dict[str, int] = {}
         self._results: dict[str, dict[str, Any]] = {}
@@ -124,10 +127,25 @@ class TaskExecutor:
         )
 
         try:
-            send = getattr(self.transport, "sendto", None)
-            if send is None:
-                send = self.transport.send
-            send(encode_message(assign_msg), target_addr)
+            tcp_port = best_peer.get("tcp_port")
+
+            if (
+                self.tcp_client is not None
+                and isinstance(tcp_port, int)
+                and not isinstance(tcp_port, bool)
+            ):
+                await self.tcp_client.send_message(
+                    str(best_peer["host"]),
+                    tcp_port,
+                    assign_msg,
+                )
+            else:
+                send = getattr(self.transport, "sendto", None)
+                if send is None:
+                    send = self.transport.send
+
+                send(encode_message(assign_msg), target_addr)
+
         except Exception:
             self._assigned_peers.pop(task.task_id, None)
             task.reset_for_retry()

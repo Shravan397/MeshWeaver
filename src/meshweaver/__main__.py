@@ -14,6 +14,11 @@ from .network.discovery import PeerDiscovery
 from .network.heartbeat import HeartbeatManager
 from .network.peer_registry import PeerRegistry, PeerStatus
 from .network.protocol import Message, decode_message, encode_message
+from .network.tcp import (
+    MeshWeaverTCPClient,
+    MeshWeaverTCPConnection,
+    MeshWeaverTCPServer,
+)
 from .network.udp import start_udp_listener
 from .node import Node
 from .tasks.executor import TaskExecutor
@@ -242,6 +247,92 @@ async def _run_and_reply_task(
     )
 
 
+async def handle_tcp_message(
+    message: Message,
+    connection: MeshWeaverTCPConnection,
+    node: Node,
+    peer_registry: PeerRegistry,
+    task_executor: TaskExecutor,
+    tcp_client: MeshWeaverTCPClient,
+    udp_transport: asyncio.DatagramTransport,
+) -> None:
+    """Validate and handle task messages received over TCP."""
+    if message.sender_id == node.node_id:
+        logging.debug("Ignoring TCP message from this node.")
+        return
+
+    peer = peer_registry.get_peer(message.sender_id)
+    remote_address = connection.peer_address
+
+    if peer is None:
+        logging.warning(
+            "Ignoring TCP message from unknown peer %s",
+            message.sender_id,
+        )
+        return
+
+    if remote_address is None or remote_address[0] != peer.host:
+        logging.warning(
+            "Ignoring TCP message from unexpected address for %s",
+            message.sender_id,
+        )
+        return
+
+    if message.type == "TASK_ASSIGN":
+        logging.info(
+            "TCP TASK_ASSIGN received from %s for task %s",
+            message.sender_id,
+            message.payload.get("task_id"),
+        )
+
+        result_msg = await task_executor.execute_assigned_task(message)
+
+        if peer.tcp_port is not None:
+            await tcp_client.send_message(
+                peer.host,
+                peer.tcp_port,
+                result_msg,
+            )
+            logging.info(
+                "TCP TASK_RESULT sent for task %s to %s",
+                result_msg.payload.get("task_id"),
+                message.sender_id,
+            )
+        else:
+            udp_transport.sendto(
+                encode_message(result_msg),
+                (peer.host, peer.port),
+            )
+            logging.info(
+                "UDP fallback TASK_RESULT sent for task %s to %s",
+                result_msg.payload.get("task_id"),
+                message.sender_id,
+            )
+
+    elif message.type == "TASK_RESULT":
+        accepted = task_executor.handle_result_message(message)
+
+        if accepted:
+            logging.info(
+                "TCP TASK_RESULT accepted for task %s from %s",
+                message.payload.get("task_id"),
+                message.sender_id,
+            )
+        else:
+            logging.warning(
+                "TCP TASK_RESULT rejected for task %s from %s",
+                message.payload.get("task_id"),
+                message.sender_id,
+            )
+
+    else:
+        logging.warning(
+            "Ignoring unsupported TCP message type %s from %s",
+            message.type,
+            message.sender_id,
+        )
+
+
 def handle_message(
     message: Message,
     addr: tuple[str, int],
@@ -380,6 +471,8 @@ async def run_node(
     transport = None
     heartbeat_manager = None
     task_executor = None
+    tcp_server: MeshWeaverTCPServer | None = None
+    tcp_client = MeshWeaverTCPClient()
     dht: KademliaDHT | None = None
     background_tasks: list[asyncio.Task[None]] = []
 
@@ -416,6 +509,38 @@ async def run_node(
         )
         logging.info("Kademlia DHT initialized.")
 
+        task_executor = TaskExecutor(
+            node_id=node.node_id,
+            transport=transport,
+            peer_registry=peer_registry,
+            config=config,
+            tcp_client=tcp_client,
+        )
+
+        tcp_server = MeshWeaverTCPServer(
+            config.listen_host,
+            config.tcp_listen_port,
+            lambda message, connection: handle_tcp_message(
+                message,
+                connection,
+                node,
+                peer_registry,
+                task_executor,
+                tcp_client,
+                transport,
+            ),
+        )
+        await tcp_server.start()
+
+        tcp_address = tcp_server.address
+        tcp_port = tcp_address[1]
+
+        logging.info(
+            "TCP task transport listening on %s:%s",
+            tcp_address[0],
+            tcp_port,
+        )
+
         heartbeat_manager = HeartbeatManager(
             node_id=node.node_id,
             transport=heartbeat_transport,
@@ -423,14 +548,7 @@ async def run_node(
             interval=config.heartbeat_interval_seconds,
             timeout=config.heartbeat_timeout_seconds,
             cpu_provider=lambda: cpu_state["cpu_percent"],
-        )
-
-        # Pass the same runtime config used by HeartbeatManager.
-        task_executor = TaskExecutor(
-            node_id=node.node_id,
-            transport=transport,
-            peer_registry=peer_registry,
-            config=config,
+            tcp_port=tcp_port,
         )
 
         print("\n" + "=" * 40)
