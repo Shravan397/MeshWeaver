@@ -440,3 +440,76 @@ def test_execute_assigned_task_rejects_invalid_payload() -> None:
         assert "payload" in reply.payload["error"].lower()
 
     asyncio.run(run_test())
+
+
+def test_serialized_task_assignment_and_result_flow() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9110,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator_transport = DummyTransport()
+        coordinator = TaskExecutor(
+            "node-coord",
+            coordinator_transport,
+            registry,
+        )
+        worker = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+        )
+
+        def add_numbers(a: int, b: int) -> int:
+            return a + b
+
+        # Step 1: Submit a serialized task.
+        task = await coordinator.submit_serialized_task(
+            add_numbers, 20, 22
+        )
+
+        assert task.status == TaskStatus.PENDING
+        assert task.task_type == "__serialized__"
+
+        # Step 2: Dispatch the task to the worker.
+        dispatched = await coordinator.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "node-worker"
+
+        assign_message = decode_message(
+            coordinator_transport.sent[0][0]
+        )
+
+        assert assign_message.type == MessageType.TASK_ASSIGN
+        assert assign_message.payload["task_id"] == task.task_id
+
+        # Step 3: Worker executes the serialized task.
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        assert result_message.type == MessageType.TASK_RESULT
+        assert result_message.payload["status"] == (
+            TaskStatus.COMPLETED.value
+        )
+        assert "serialized_result" in result_message.payload
+        assert "result_hash" in result_message.payload
+
+        # Step 4: Coordinator verifies and accepts the result.
+        assert coordinator.handle_result_message(result_message) is True
+
+        assert task.status == TaskStatus.COMPLETED
+
+        stored_result = coordinator.get_result(task.task_id)
+        assert stored_result is not None
+        assert stored_result["output"] == 42
+
+    asyncio.run(run_test())
+    
