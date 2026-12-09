@@ -424,9 +424,28 @@ class KademliaDHT:
         self.query_peer_fn = query_peer_fn
         self.transport = transport
         self._pending_requests: dict[str, _PendingRequest] = {}
+        self._registry_synced_ids: set[str] = set()
         self.routing_table = RoutingTable(local_node_id=self.local_node_id, k=k)
 
         self.sync_from_registry()
+
+    def _evict_routing_endpoint_duplicates(
+        self,
+        keep_node_id: NodeID,
+        host: str,
+        port: int,
+    ) -> None:
+        """Remove stale routing-table peers sharing (host, port) with another ID."""
+        keep_key = canonical_node_key(keep_node_id)
+        for existing in self.routing_table.get_all_peers():
+            if (
+                canonical_node_key(existing.node_id) != keep_key
+                and existing.host == host
+                and existing.port == port
+            ):
+                self.routing_table.remove_peer(existing.node_id)
+                if isinstance(existing.node_id, str):
+                    self._registry_synced_ids.discard(existing.node_id)
 
     def attach_transport(self, transport: asyncio.DatagramTransport | None) -> None:
         """Attach or detach the async UDP DatagramTransport used for DHT RPCs."""
@@ -472,20 +491,86 @@ class KademliaDHT:
 
         if isinstance(record.node_id, str):
             existing_reg = self.registry.get_peer(record.node_id)
-            if (
-                existing_reg is not None
-                and existing_reg.status == PeerStatus.ACTIVE
-                and allow_unverified
-            ):
-                record = replace(
-                    record,
-                    status=PeerStatus.ACTIVE,
-                    last_seen=existing_reg.last_seen,
-                )
+            if existing_reg is not None:
+                if (
+                    existing_reg.status == PeerStatus.ACTIVE
+                    and allow_unverified
+                ):
+                    record = replace(
+                        existing_reg,
+                        cpu_percent=(
+                            record.cpu_percent
+                            if record.cpu_percent is not None
+                            else existing_reg.cpu_percent
+                        ),
+                        ram_percent=(
+                            record.ram_percent
+                            if record.ram_percent is not None
+                            else existing_reg.ram_percent
+                        ),
+                        ram_total_mb=(
+                            record.ram_total_mb
+                            if record.ram_total_mb is not None
+                            else existing_reg.ram_total_mb
+                        ),
+                        ram_available_mb=(
+                            record.ram_available_mb
+                            if record.ram_available_mb is not None
+                            else existing_reg.ram_available_mb
+                        ),
+                        resource_timestamp=(
+                            record.resource_timestamp
+                            if record.resource_timestamp is not None
+                            else existing_reg.resource_timestamp
+                        ),
+                    )
+                else:
+                    record = replace(
+                        record,
+                        cpu_percent=(
+                            record.cpu_percent
+                            if record.cpu_percent is not None
+                            else existing_reg.cpu_percent
+                        ),
+                        ram_percent=(
+                            record.ram_percent
+                            if record.ram_percent is not None
+                            else existing_reg.ram_percent
+                        ),
+                        ram_total_mb=(
+                            record.ram_total_mb
+                            if record.ram_total_mb is not None
+                            else existing_reg.ram_total_mb
+                        ),
+                        ram_available_mb=(
+                            record.ram_available_mb
+                            if record.ram_available_mb is not None
+                            else existing_reg.ram_available_mb
+                        ),
+                        resource_timestamp=(
+                            record.resource_timestamp
+                            if record.resource_timestamp is not None
+                            else existing_reg.resource_timestamp
+                        ),
+                    )
+
+        if record.status == PeerStatus.ACTIVE:
+            self._evict_routing_endpoint_duplicates(
+                record.node_id,
+                record.host,
+                record.port,
+            )
 
         inserted, _ = self.routing_table.upsert_peer(record)
 
         if sync_registry and isinstance(record.node_id, str):
+            if record.status == PeerStatus.ACTIVE:
+                self.registry.evict_endpoint_duplicates(
+                    record.node_id,
+                    record.host,
+                    record.port,
+                )
+
             existing = self.registry.get_peer(record.node_id)
 
             if existing is None:
@@ -515,6 +600,7 @@ class KademliaDHT:
                     ram_available_mb=record.ram_available_mb,
                     resource_timestamp=record.resource_timestamp,
                 )
+            self._registry_synced_ids.add(record.node_id)
 
         return inserted
 
@@ -532,22 +618,67 @@ class KademliaDHT:
         return removed
 
     def sync_from_registry(self) -> int:
-        """Synchronize active registry peers into the routing table.
+        """Synchronize PeerRegistry state into the routing table.
 
-        Inactive registry peers are not newly inserted. If already present in
-        the routing table, they remain available for recovery/probing logic.
-        Returns the number of active peers synced.
+        Active peers are deduplicated by endpoint, keeping the most recently
+        seen peer. Inactive or removed peers are pruned from the routing table.
+        Returns the number of active peers successfully synced.
         """
         synced = 0
+        registry_peers = self.registry.get_all_peers()
 
-        for peer in self.registry.get_all_peers():
-            if peer.status == PeerStatus.INACTIVE:
-                if not self.routing_table.find_peer(peer.node_id):
-                    self.routing_table.remove_peer(peer.node_id)
+        # Group ACTIVE peers by endpoint and choose a deterministic survivor.
+        active_by_endpoint: dict[tuple[str, int], PeerRecord] = {}
+
+        for peer in registry_peers:
+            if peer.status != PeerStatus.ACTIVE:
                 continue
+
+            endpoint = (peer.host, peer.port)
+            current = active_by_endpoint.get(endpoint)
+
+            if current is None or (
+                peer.last_seen,
+                peer.node_id,
+            ) > (
+                current.last_seen,
+                current.node_id,
+            ):
+                active_by_endpoint[endpoint] = peer
+
+        # Remove duplicate registry records before synchronizing the snapshot.
+        active_survivors = list(active_by_endpoint.values())
+        for peer in active_survivors:
+            self.registry.evict_endpoint_duplicates(
+                peer.node_id,
+                peer.host,
+                peer.port,
+            )
+
+        active_registry_ids: set[str] = set()
+
+        for peer in registry_peers:
+            self._registry_synced_ids.add(peer.node_id)
+
+            if peer.status == PeerStatus.INACTIVE:
+                self.routing_table.remove_peer(peer.node_id)
+                continue
+
+            # Ignore active records that lost endpoint deduplication.
+            survivor = active_by_endpoint.get((peer.host, peer.port))
+            if survivor is None or survivor.node_id != peer.node_id:
+                continue
+
+            active_registry_ids.add(peer.node_id)
 
             if self.register_or_update_peer(peer, sync_registry=False):
                 synced += 1
+
+        for tracked_id in list(self._registry_synced_ids):
+            if tracked_id not in active_registry_ids:
+                self.routing_table.remove_peer(tracked_id)
+                if self.registry.get_peer(tracked_id) is None:
+                    self._registry_synced_ids.discard(tracked_id)
 
         return synced
 
@@ -606,6 +737,8 @@ class KademliaDHT:
                 ),
                 sync_registry=True,
             )
+
+        self.sync_from_registry()
 
         closest = self.routing_table.find_closest_nodes(
             target_id=target_id,
