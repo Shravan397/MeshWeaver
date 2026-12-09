@@ -1,3 +1,4 @@
+
 """Heartbeat management for MeshWeaver P2P nodes."""
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class HeartbeatManager:
         clock: Callable[[], float] = time.time,
         cpu_provider: Callable[[], float | None] | None = None,
         probe_inactive: bool = True,
+        tcp_port: int | None = None,
     ) -> None:
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id must be a non-empty string")
@@ -57,6 +59,7 @@ class HeartbeatManager:
         self.clock = clock
         self.cpu_provider = cpu_provider
         self.probe_inactive = probe_inactive
+        self.tcp_port = tcp_port
 
         self._pending: dict[str, PendingHeartbeat] = {}
         self._response_times: dict[str, float] = {}
@@ -94,7 +97,10 @@ class HeartbeatManager:
             sender_id=self.node_id,
             message_id=message_id,
             timestamp=sent_at,
-            payload={"target_id": peer_id},
+            payload={
+                "target_id": peer_id,
+                "tcp_port": self.tcp_port,
+            },
         )
         encoded = encode_message(ping_msg)
 
@@ -125,6 +131,10 @@ class HeartbeatManager:
     def build_pong(self, ping_message: Message) -> Message:
         """Create a PONG reply matching an incoming PING message."""
         payload: dict[str, Any] = {"ref_id": ping_message.message_id}
+
+        if self.tcp_port is not None:
+            payload["tcp_port"] = self.tcp_port
+
         if self.cpu_provider is not None:
             cpu = self.cpu_provider()
             if (
