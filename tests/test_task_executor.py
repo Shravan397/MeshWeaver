@@ -18,6 +18,11 @@ from meshweaver.network.protocol import (
 )
 from meshweaver.network.udp import start_udp_listener
 from meshweaver.tasks.executor import TaskExecutor
+from meshweaver.tasks.serializer import (
+    encode_base64,
+    generate_result_hash,
+    serialize_result,
+)
 from meshweaver.tasks.task import TaskStatus
 
 
@@ -512,4 +517,154 @@ def test_serialized_task_assignment_and_result_flow() -> None:
         assert stored_result["output"] == 42
 
     asyncio.run(run_test())
-    
+
+
+
+def test_serialized_task_propagates_remote_exception_to_coordinator() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9111,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator = TaskExecutor(
+            "node-coord", DummyTransport(), registry
+        )
+        worker = TaskExecutor(
+            "node-worker", DummyTransport(), PeerRegistry()
+        )
+
+        def failing_task() -> None:
+            raise ValueError("Remote calculation failed")
+
+        task = await coordinator.submit_serialized_task(failing_task)
+
+        dispatched = await coordinator.dispatch_next()
+        assert dispatched is not None
+
+        assign_message = decode_message(
+            coordinator.transport.sent[0][0]
+        )
+
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        assert result_message.payload["status"] == TaskStatus.FAILED.value
+        assert result_message.payload["error"] == "Remote calculation failed"
+
+        assert coordinator.handle_result_message(result_message) is True
+
+        stored_result = coordinator.get_result(task.task_id)
+
+        assert stored_result is not None
+        assert stored_result["status"] == TaskStatus.FAILED.value
+        assert stored_result["error"] == "Remote calculation failed"
+        assert task.status == TaskStatus.FAILED
+
+    asyncio.run(run_test())
+
+
+
+def test_serialized_task_rejects_invalid_result_hash() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9112,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator_transport = DummyTransport()
+        coordinator = TaskExecutor(
+            "node-coord",
+            coordinator_transport,
+            registry,
+        )
+        worker = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+        )
+
+        async def add_numbers(a: int, b: int) -> int:
+            return a + b
+
+        task = await coordinator.submit_serialized_task(
+            add_numbers, 10, 20
+        )
+        await coordinator.dispatch_next()
+
+        assign_message = decode_message(
+            coordinator_transport.sent[0][0]
+        )
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        result_message.payload["result_hash"] = "invalid-hash"
+
+        assert coordinator.handle_result_message(result_message) is False
+        assert task.status == TaskStatus.RUNNING
+
+    asyncio.run(run_test())
+
+
+
+def test_serialized_task_rejects_malformed_result_structure() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9113,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator_transport = DummyTransport()
+        coordinator = TaskExecutor(
+            "node-coord",
+            coordinator_transport,
+            registry,
+        )
+        worker = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+        )
+
+        async def add_numbers(a: int, b: int) -> int:
+            return a + b
+
+        task = await coordinator.submit_serialized_task(
+            add_numbers, 10, 20
+        )
+        await coordinator.dispatch_next()
+
+        assign_message = decode_message(
+            coordinator_transport.sent[0][0]
+        )
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        # Replace the valid serialized result with a serialized list.
+        malformed_result = serialize_result(["not", "a", "result", "dict"])
+        result_message.payload["serialized_result"] = encode_base64(
+            malformed_result
+        )
+        result_message.payload["result_hash"] = generate_result_hash(
+            malformed_result
+        )
+
+        assert coordinator.handle_result_message(result_message) is False
+        assert task.status == TaskStatus.RUNNING
+
+    asyncio.run(run_test())

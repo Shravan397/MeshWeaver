@@ -122,7 +122,7 @@ class TaskExecutor:
             raise ValueError("task_type must be a non-empty string")
         self.handlers[task_type] = handler
 
-    
+
     async def submit_task(self, task_type: str, payload: dict[str, Any]) -> Task:
         """Create a Task and enqueue it for peer dispatch."""
         task = Task(task_type=task_type, payload=payload)
@@ -267,7 +267,10 @@ class TaskExecutor:
                             ),
                         }
                     )
+                    if result["status"] == TaskStatus.FAILED.value:
+                        result_payload["error"] = result["error"]
                 except Exception as exc:
+
                     result_payload.update(
                         {
                             "status": TaskStatus.FAILED.value,
@@ -366,17 +369,28 @@ class TaskExecutor:
 
                     result = deserialize_result(serialized_result)
 
-                    if (
-                        not isinstance(result, dict)
-                        or result.get("status") != raw_status
-                    ):
+                    if not isinstance(result, dict):
+                        return False
+
+                    if result.get("status") != raw_status:
+                        return False
+
+                    if raw_status == TaskStatus.COMPLETED.value:
+                        if "result" not in result:
+                            return False
+                        message.payload["output"] = result["result"]
+
+                    elif raw_status == TaskStatus.FAILED.value:
+                        error = result.get("error")
+                        if not isinstance(error, str):
+                            return False
+                        message.payload["error"] = error
+
+                    else:
                         return False
 
                 except Exception:
                     return False
-
-                if raw_status == TaskStatus.COMPLETED.value:
-                    message.payload["output"] = result.get("result")
 
             elif raw_status == TaskStatus.COMPLETED.value:
                 return False
@@ -392,7 +406,7 @@ class TaskExecutor:
         self._results[task_id] = dict(message.payload)
         return True
 
-        
+
     async def requeue_orphaned_tasks(self) -> list[str]:
         """Requeue tasks whose assigned worker is no longer ACTIVE."""
         requeued: list[str] = []
