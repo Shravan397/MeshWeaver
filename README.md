@@ -320,6 +320,10 @@ At the end of Week 2, the core networking and task-processing foundation was in 
 
 *Note: This table represents the Week 1–2 development stage, not the final project status.*
 
+### Security note: Serialized task execution
+
+MeshWeaver uses `cloudpickle` to deserialize and execute serialized Python callables. Deserialization of untrusted data can execute arbitrary code. Therefore, serialized task execution must only be enabled between trusted peers. SHA-256 payload and result hash checks help detect data corruption or modification, but do not authenticate the sender or establish peer trust. TLS and message signatures remain planned security improvements.
+
 ---
 
 # 7. CONCLUSION

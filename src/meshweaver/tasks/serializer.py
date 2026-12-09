@@ -1,5 +1,8 @@
-"""Serialize Python tasks and verify their integrity using SHA-256."""
 
+"""Serialize tasks and results, encode them for JSON, and verify SHA-256 hashes."""
+
+import base64
+import binascii
 import hashlib
 import hmac
 from collections.abc import Callable
@@ -35,7 +38,10 @@ def serialize_task(
         "kwargs": kwargs,
     }
 
-    return _get_cloudpickle().dumps(task_data)
+    try:
+        return _get_cloudpickle().dumps(task_data)
+    except Exception as exc:
+        raise ValueError("Unable to serialize task") from exc
 
 
 def deserialize_task(
@@ -80,7 +86,7 @@ def generate_task_hash(serialized_data: bytes) -> str:
 
 
 def verify_task_hash(serialized_data: bytes, expected_hash: str) -> bool:
-    """Check whether serialized bytes match their expected SHA-256 hash."""
+    """Check whether serialized task bytes match their expected hash."""
     if not isinstance(serialized_data, bytes):
         raise TypeError("serialized_data must be bytes")
 
@@ -88,5 +94,54 @@ def verify_task_hash(serialized_data: bytes, expected_hash: str) -> bool:
         return False
 
     actual_hash = generate_task_hash(serialized_data)
-
     return hmac.compare_digest(actual_hash, expected_hash)
+
+
+def serialize_result(result: Any) -> bytes:
+    """Serialize an execution result."""
+    try:
+        return _get_cloudpickle().dumps(result)
+    except Exception as exc:
+        raise ValueError("Unable to serialize execution result") from exc
+
+
+def deserialize_result(serialized_data: bytes) -> Any:
+    """Deserialize an execution result."""
+    if not isinstance(serialized_data, bytes):
+        raise TypeError("serialized_data must be bytes")
+
+    serializer = _get_cloudpickle()
+
+    try:
+        return serializer.loads(serialized_data)
+    except Exception as exc:
+        raise ValueError("Invalid or malformed serialized result") from exc
+
+
+def encode_base64(data: bytes) -> str:
+    """Encode bytes as a Base64 string for JSON transport."""
+    if not isinstance(data, bytes):
+        raise TypeError("data must be bytes")
+
+    return base64.b64encode(data).decode("ascii")
+
+
+def decode_base64(encoded_data: str) -> bytes:
+    """Decode a Base64 string into bytes."""
+    if not isinstance(encoded_data, str):
+        raise TypeError("encoded_data must be a string")
+
+    try:
+        return base64.b64decode(encoded_data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Invalid Base64 data") from exc
+
+
+def generate_result_hash(serialized_result: bytes) -> str:
+    """Generate a SHA-256 hash for serialized result bytes."""
+    return generate_task_hash(serialized_result)
+
+
+def verify_result_hash(serialized_result: bytes, expected_hash: str) -> bool:
+    """Verify the SHA-256 hash of serialized result bytes."""
+    return verify_task_hash(serialized_result, expected_hash)
