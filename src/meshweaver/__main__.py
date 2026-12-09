@@ -507,6 +507,7 @@ async def run_node(
             registry=peer_registry,
             transport=transport,
         )
+        discovery.attach_dht(dht)
         logging.info("Kademlia DHT initialized.")
 
         task_executor = TaskExecutor(

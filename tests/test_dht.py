@@ -894,3 +894,134 @@ def test_udp_lookup_deduplicates_and_respects_max_iterations() -> None:
                 tr.close()
 
     asyncio.run(scenario())
+
+
+def test_sync_from_registry_prunes_inactive_and_removed_peers() -> None:
+    """Inactive or removed registry peers are pruned from routing table and NODES."""
+    registry = PeerRegistry()
+    registry.register_peer("peer-active", "127.0.0.1", 9001, status=PeerStatus.ACTIVE)
+    registry.register_peer("peer-stale", "127.0.0.1", 9002, status=PeerStatus.ACTIVE)
+    registry.register_peer("peer-deleted", "127.0.0.1", 9003, status=PeerStatus.ACTIVE)
+
+    dht = KademliaDHT(local_node_id="node-local", registry=registry)
+    assert dht.routing_table.peer_count() == 3
+
+    registry.update_peer("peer-stale", status=PeerStatus.INACTIVE)
+    registry.remove_peer("peer-deleted")
+
+    synced = dht.sync_from_registry()
+    assert synced == 1
+    assert dht.routing_table.find_peer("peer-active") is not None
+    assert dht.routing_table.find_peer("peer-stale") is None
+    assert dht.routing_table.find_peer("peer-deleted") is None
+
+    req = create_find_node_message(
+        sender_id="node-requester",
+        target_id="peer-stale",
+        request_id="req-prune-check",
+    )
+    resp = dht.handle_find_node(req, ("127.0.0.1", 9010))
+    returned_ids = [node["node_id"] for node in resp.payload["nodes"]]
+    assert returned_ids == ["peer-active"]
+
+
+def test_discovery_and_dht_endpoint_deduplication_on_peer_restart() -> None:
+    """Restarting a peer on the same endpoint with a new ID evicts the old ID."""
+    from meshweaver.network.discovery import PeerDiscovery
+
+    registry = PeerRegistry()
+    dht = KademliaDHT(local_node_id="node-local", registry=registry)
+    discovery = PeerDiscovery(registry, dht=dht)
+
+    pong_old = Message(
+        type=MessageType.PONG,
+        sender_id="node-worker-old",
+        timestamp=1000.0,
+    )
+    discovery.handle_discovery_message(pong_old, ("127.0.0.1", 9200))
+    assert dht.routing_table.find_peer("node-worker-old") is not None
+
+    pong_new = Message(
+        type=MessageType.PONG,
+        sender_id="node-worker-new",
+        timestamp=1010.0,
+    )
+    discovery.handle_discovery_message(pong_new, ("127.0.0.1", 9200))
+
+    assert registry.get_peer("node-worker-old") is None
+    assert dht.routing_table.find_peer("node-worker-old") is None
+    assert registry.get_peer("node-worker-new") is not None
+    assert dht.routing_table.find_peer("node-worker-new") is not None
+    assert dht.routing_table.peer_count() == 1
+
+
+def test_unverified_dht_gossip_does_not_overwrite_active_peer_endpoint() -> None:
+    """Indirect NODES gossip cannot clobber a verified ACTIVE peer's endpoint."""
+    registry = PeerRegistry()
+    registry.register_peer(
+        "peer-verified",
+        "127.0.0.1",
+        9301,
+        status=PeerStatus.ACTIVE,
+        cpu_percent=42.0,
+        last_seen=2000.0,
+    )
+    dht = KademliaDHT(local_node_id="node-local", registry=registry)
+
+    accepted = dht.register_or_update_peer(
+        {"node_id": "peer-verified", "host": "10.99.99.99", "port": 9999},
+        sync_registry=True,
+        allow_unverified=True,
+    )
+    assert accepted is True
+
+    reg_peer = registry.get_peer("peer-verified")
+    rt_peer = dht.routing_table.find_peer("peer-verified")
+    assert reg_peer is not None
+    assert rt_peer is not None
+    assert (reg_peer.host, reg_peer.port) == ("127.0.0.1", 9301)
+    assert (rt_peer.host, rt_peer.port) == ("127.0.0.1", 9301)
+    assert reg_peer.cpu_percent == 42.0
+    assert rt_peer.cpu_percent == 42.0
+
+
+def test_network_failure_and_unsolicited_nodes_edge_cases() -> None:
+    """Lookup isolates closed transports, bad hosts, and unsolicited NODES."""
+
+    async def scenario() -> None:
+        dht = KademliaDHT(local_node_id="node-local", lookup_timeout=0.05)
+
+        unsolicited = create_nodes_message(
+            sender_id="node-random",
+            request_id="unknown-req-id",
+            nodes=[{"node_id": "node-x", "host": "127.0.0.1", "port": 9401}],
+        )
+        assert dht.handle_nodes_response(unsolicited, ("127.0.0.1", 9400)) is False
+
+        dht.register_or_update_peer(
+            PeerRecord(node_id="node-no-transport", host="127.0.0.1", port=9402)
+        )
+        with pytest.raises(ConnectionError):
+            await dht.query_peer_over_network(
+                PeerRecord(node_id="node-no-transport", host="127.0.0.1", port=9402),
+                target_id="node-target",
+            )
+
+        tr, _ = await start_udp_listener(host="127.0.0.1", port=0)
+        try:
+            dht.attach_transport(tr)
+            dht.register_or_update_peer(
+                PeerRecord(
+                    node_id="node-bad-host",
+                    host="nonexistent.invalid.meshweaver.local",
+                    port=9403,
+                )
+            )
+            result = await dht.lookup_peers(target_id="node-target")
+            assert result.network_queried is True
+            assert "node-bad-host" in result.failed_peer_ids
+        finally:
+            dht.attach_transport(None)
+            tr.close()
+
+    asyncio.run(scenario())
