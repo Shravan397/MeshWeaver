@@ -1,13 +1,21 @@
+
 # MeshWeaver Operations Guide
 
 ## 1. Purpose and current status
 
-This guide covers local setup, node startup, monitoring, testing and
-troubleshooting for the current MeshWeaver prototype.
+This guide covers local setup, node startup, monitoring, testing and troubleshooting for the current MeshWeaver prototype.
 
-The runtime currently uses asyncio UDP for peer communication. A reusable
-production TCP transport, TLS, peer authentication and secure execution
-isolation are not yet part of the runtime.
+The runtime uses asyncio UDP and TCP transports. UDP handles peer discovery, heartbeat, DHT communication, resource updates and fallback task messages.
+
+TCP is integrated into the runtime for task assignment and result delivery. The task executor prefers TCP when the destination peer's TCP endpoint is known. UDP is used when the destination peer's TCP endpoint is unavailable.
+
+If a TCP send fails, the task is reset and requeued for a later dispatch attempt. The executor does not immediately retry that assignment over UDP.
+
+TCP carries `TASK_ASSIGN` and `TASK_RESULT` messages. TCP ingress checks the claimed sender against the known peer registry and validates the observed remote IP address. These checks are not cryptographic peer authentication.
+
+The default TCP listen port is `0`, allowing the operating system to assign an available port. The runtime advertises the active TCP port through peer heartbeat information.
+
+TLS, cryptographic peer authentication and secure execution isolation are not fully implemented. Do not expose the prototype to untrusted networks.
 
 ## 2. Requirements
 
@@ -16,8 +24,7 @@ isolation are not yet part of the runtime.
 - Windows, Linux or macOS.
 - A terminal opened at the repository root.
 
-The core package has no mandatory third-party runtime dependencies. Development
-and demonstration dependencies are optional extras.
+The core package has no mandatory third-party runtime dependencies. Development and demonstration dependencies are optional extras.
 
 ## 3. Install
 
@@ -67,20 +74,23 @@ Start the first node:
 python -m meshweaver --host 127.0.0.1 --port 9000
 ```
 
-Open another terminal, activate the same virtual environment, then start a
-second node with the first node as its bootstrap peer:
+Open another terminal, activate the same virtual environment, then start a second node with the first node as its bootstrap peer:
 
 ```bash
 python -m meshweaver --host 127.0.0.1 --port 9001 --peer-host 127.0.0.1 --peer-port 9000 --ping
 ```
 
-Use a different UDP port for every node on the same computer. Stop a node
-with Ctrl+C.
+Use a different UDP port for every node on the same computer. Also ensure that configured TCP endpoints do not conflict.
+
+The default TCP listen port is `0`, which lets the operating system assign an available port. The runtime advertises the active TCP port through peer heartbeat information.
+
+Stop a node with Ctrl+C.
+
+The runtime starts a TCP listener for task communication. Verify the advertised TCP endpoint and firewall settings when running nodes on different machines.
 
 ## 5. Peer discovery and heartbeat
 
-Nodes use PING/PONG messages to establish and refresh peer information.
-Discovered peers are stored in the local in-memory PeerRegistry.
+Nodes use PING/PONG messages to establish and refresh peer information. Discovered peers are stored in the local in-memory `PeerRegistry`.
 
 Default heartbeat settings:
 
@@ -89,43 +99,42 @@ Default heartbeat settings:
 | Heartbeat interval | 5 seconds |
 | Heartbeat timeout | 15 seconds |
 
-The heartbeat manager tracks pending requests and response timing. Peers that
-do not respond within the configured timeout can be marked INACTIVE. These
-records are in-memory and are not persisted across process restarts.
+The heartbeat manager tracks pending requests and response timing. Peers that do not respond within the configured timeout can be marked `INACTIVE`.
+
+These records are in-memory and are not persisted across process restarts.
 
 ## 6. DHT
 
-The runtime initializes KademliaDHT and handles FIND_NODE and NODES messages.
-It synchronizes known registry peers into the DHT routing table and runs
-periodic network lookups.
+The runtime initializes `KademliaDHT` and handles `FIND_NODE` and `NODES` messages.
 
-The current DHT implementation is located in
-`src/meshweaver/network/dht.py`. A future package split should preserve its
-existing tests and public interfaces.
+It synchronizes known registry peers into the DHT routing table and runs periodic network lookups.
+
+The current DHT implementation is located in `src/meshweaver/network/dht.py`. A future package split should preserve its existing tests and public interfaces.
 
 ## 7. Resource monitoring
 
-The runtime collects local CPU and RAM snapshots. It sends available resource
-information to peers through RESOURCE_UPDATE messages. Resource metadata can
-then inform task scheduling.
+The runtime collects local CPU and RAM snapshots. It sends available resource information to peers through `RESOURCE_UPDATE` messages. Resource metadata can then inform task scheduling.
 
-The default resource update interval in the runtime is five seconds. This is
-not a separate general-purpose gossip service yet.
+Incoming RESOURCE_UPDATE messages are accepted only from known peers whose registered UDP host and port match the observed sender address.
+
+The default resource update interval in the runtime is five seconds. This is not a separate general-purpose gossip service yet.
 
 ## 8. Task processing
 
-The current task subsystem includes a task model, in-memory queue, peer
-scheduler, serializer and executor.
+The current task subsystem includes a task model, in-memory queue, peer scheduler, serializer and executor.
 
 At a high level, the runtime supports:
 
 1. Task submission through the CLI.
 2. Queueing and dispatch coordination.
 3. Selecting an eligible peer using known peer/resource metadata.
-4. Sending task assignment messages through the current UDP runtime.
-5. Executing a registered task handler on the receiving node.
-6. Returning a task result message.
-7. Updating task execution/result state.
+4. Sending task assignment messages over TCP when the peer TCP endpoint is known.
+5. Using UDP when the peer TCP endpoint is unavailable.
+6. Executing a registered task handler on the receiving node.
+7. Returning a task result message.
+8. Updating task execution/result state.
+
+If a TCP send fails, the task is reset and requeued for a later dispatch attempt. It is not immediately retried over UDP.
 
 Built-in handlers include:
 
@@ -139,9 +148,11 @@ The CLI accepts task submissions in this form:
 python -m meshweaver --host 127.0.0.1 --port 9000 --submit-task "sum:{\"numbers\":[1,2,3]}"
 ```
 
-Use the task executor tests and runtime integration tests to verify exact
-behaviour. Do not assume that the demonstration's TCP handshake is the
-transport used by the production runtime.
+TCP task messages are handled by the runtime's TCP ingress callback. TCP ingress checks the sender against the known peer registry and validates the observed remote IP address. These checks do not provide cryptographic authentication.
+
+The UDP task-assignment path still requires a complete trusted-peer authorization boundary. Do not use task execution in untrusted environments.
+
+Use the task executor tests and runtime integration tests to verify exact behaviour.
 
 ## 9. Mid-review demonstration
 
@@ -151,9 +162,9 @@ Install the optional dependencies and run:
 python -m scripts.mid_review_demo --nodes 10 --timeout 25
 ```
 
-The demo launches local processes, performs its local network audit and runs
-the serialized callable check. It is a controlled demonstration and does not
-establish secure arbitrary-code execution or general multi-host readiness.
+The demo launches local processes, performs its local network audit and runs the serialized callable check.
+
+It is a controlled demonstration and does not establish secure arbitrary-code execution or general multi-host readiness.
 
 ## 10. Validation
 
@@ -172,20 +183,18 @@ python -m pytest -q tests/test_peer_runtime_integration.py -v
 
 ## 11. Troubleshooting
 
-- **Address already in use:** choose a different UDP port or stop the process
-  already using that port.
-- **Peer not discovered:** confirm both processes are running, the bootstrap
-  host/port is correct and local firewall rules permit UDP traffic.
-- **Peer becomes INACTIVE:** inspect heartbeat logs, endpoint configuration
-  and process availability.
-- **Serialization demo cannot import cloudpickle:** install the
-  `mid-review` optional dependency group.
-- **Tests fail after a module move:** search for stale imports in source,
-  tests, scripts and documentation before changing the implementation again.
+- **Address already in use:** choose a different UDP port or stop the process already using that port.
+- **Peer not discovered:** confirm both processes are running, the bootstrap host/port is correct and local firewall rules permit UDP traffic.
+- **Peer becomes INACTIVE:** inspect heartbeat logs, endpoint configuration and process availability.
+- **TCP connection fails:** verify the peer's advertised TCP endpoint and ensure the TCP listener is running and reachable.
+- **Task is requeued after TCP failure:** check the destination peer's advertised TCP endpoint, listener status and firewall configuration.
+- **Serialization demo cannot import cloudpickle:** install the `mid-review` optional dependency group.
+- **Tests fail after a module move:** search for stale imports in source, tests, scripts and documentation before changing the implementation again.
 
 ## 12. Security warning
 
-Cloudpickle deserialization can execute arbitrary code. Only use serialized
-callables between trusted processes in a controlled environment. Do not accept
-serialized callables from unknown peers. A safe deployment needs authentication,
-authorization, transport security, execution isolation and resource limits.
+Cloudpickle deserialization can execute arbitrary code. Only use serialized callables between trusted processes in a controlled environment. Do not accept serialized callables from unknown peers.
+
+TCP registry and endpoint checks are not cryptographic peer authentication. A SHA-256 digest alone does not authenticate the sender.
+
+A safe deployment needs authentication, authorization, transport security, execution isolation and resource limits. These are not yet fully implemented in MeshWeaver.

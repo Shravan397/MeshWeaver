@@ -1,40 +1,40 @@
+
 # MeshWeaver
 
-**MeshWeaver** is a Python peer-to-peer asynchronous task-broker project for
-distributed systems and edge computing. It is designed to let independent
-nodes discover peers, exchange network messages, monitor resource availability
-and coordinate task processing without requiring a centralized message broker.
+**MeshWeaver** is a Python peer-to-peer asynchronous task-broker project for distributed systems and edge computing. It is designed to let independent nodes discover peers, exchange network messages, monitor resource availability and coordinate task processing without requiring a centralized message broker.
 
-> **Development status:** Active prototype. The repository contains working
-> foundations for UDP communication, peer discovery and registry management,
-> heartbeat monitoring, Kademlia-style DHT lookup, resource monitoring, and
-> task queue/scheduling/execution. End-to-end capabilities and deployment
-> readiness must be assessed against the current tests and documentation.
+> **Development status:** Active prototype. The repository contains working foundations for UDP communication, TCP task transport, peer discovery and registry management, heartbeat monitoring, Kademlia-style DHT lookup, resource monitoring, and task queue/scheduling/execution. End-to-end capabilities and deployment readiness must be assessed against the current tests and documentation.
 
 ## Current capabilities
 
 - Node identity and validated runtime configuration.
 - Asyncio UDP listener and JSON message protocol.
+- Reusable asyncio TCP server/client with length-prefixed message framing.
 - Peer discovery and in-memory peer registry.
 - PING/PONG heartbeat monitoring and inactive-peer detection.
 - Kademlia-style node IDs, XOR distance, routing buckets and network lookup.
 - CPU/RAM resource collection and runtime resource updates.
 - Task model, in-memory queue, resource-aware peer selection and executor.
+- TCP-preferred task assignment and result delivery.
+- UDP task communication when the destination peer's TCP endpoint is unavailable.
 - Optional callable serialization and SHA-256 integrity helpers.
 - Automated tests and Ruff linting.
 
 ## Important current boundaries
 
-- The actual runtime currently uses UDP; a reusable TCP transport module has
-  not yet been added under `src/meshweaver/network/`.
-- The TCP handshake in the mid-review demo is demonstration code, not a
-  production TCP transport abstraction.
-- DHT logic currently lives in `network/dht.py`; the proposed DHT package
-  split is future work.
-- Resource sampling and update orchestration currently includes logic in the
-  runtime entry point; a separate gossip module is not yet present.
-- TLS, peer authentication, signatures and a dashboard are not implemented.
+- UDP handles peer discovery, heartbeat, DHT messages, resource updates and task communication when a destination TCP endpoint is unavailable.
+- TCP is integrated into the runtime for task assignment and result delivery.
+- The task executor prefers TCP when a peer TCP endpoint is known.
+- If a TCP send fails, the task is reset and requeued for a later dispatch attempt. It is not immediately retried over UDP.
+- The default TCP listen port is `0`; the operating system assigns an available port, which the runtime advertises through heartbeat information.
+- TCP ingress performs registry and observed-IP checks, but these are not cryptographic peer authentication.
+- Incoming resource updates validate known peer and observed UDP endpoint information.
+- The UDP task-assignment path still requires a complete trusted-peer authorization boundary.
+- DHT logic currently lives in `network/dht.py`; the proposed DHT package split is future work.
+- Resource sampling and update orchestration still includes logic in the runtime entry point; a separate gossip module is not yet present.
+- TLS, cryptographic peer authentication, signatures and a dashboard are not implemented.
 - Peer and task state are primarily in-memory.
+- Secure remote serialized-callable execution is not yet an established runtime capability.
 
 ## Requirements
 
@@ -76,6 +76,8 @@ Start a second node in another terminal:
 python -m meshweaver --host 127.0.0.1 --port 9001 --peer-host 127.0.0.1 --peer-port 9000 --ping
 ```
 
+The runtime starts a TCP listener using an operating-system-assigned port by default and advertises the active TCP port through heartbeat information.
+
 ## Run tests and lint
 
 ```bat
@@ -91,9 +93,7 @@ Install the optional dependency group, then run:
 python -m scripts.mid_review_demo --nodes 10 --timeout 25
 ```
 
-The demo is a controlled local demonstration. Its TCP handshake and callable
-serialization checks should not be confused with a completed, secure,
-multi-host production transport.
+The demo is a controlled local demonstration. Its callable serialization checks should not be confused with completed, secure, arbitrary-code execution or multi-host production readiness.
 
 ## Documentation
 
@@ -105,7 +105,6 @@ multi-host production transport.
 
 ## Security warning
 
-Cloudpickle deserialization can execute arbitrary code. Only use serialized
-callables between trusted processes in a controlled environment. Do not accept
-serialized callables from unknown peers. MeshWeaver is an active prototype and
-does not yet provide a complete authentication and secure-execution boundary.
+Cloudpickle deserialization can execute arbitrary code. Only use serialized callables between trusted processes in a controlled environment. Do not accept serialized callables from unknown peers.
+
+MeshWeaver does not yet provide a complete authentication and secure-execution boundary. Endpoint checks and SHA-256 integrity digests do not provide cryptographic peer authentication.
