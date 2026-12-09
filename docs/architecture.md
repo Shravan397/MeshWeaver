@@ -1,257 +1,151 @@
 
 # MeshWeaver Architecture
 
-## 1. Project Scope
+## 1. Project scope
 
-MeshWeaver is a peer-to-peer distributed computing prototype.
+MeshWeaver is a Python peer-to-peer asynchronous task-broker project for distributed systems and edge computing. Independent nodes discover peers, exchange network messages, monitor resource availability and coordinate task processing without requiring a centralized message broker.
 
-The current implementation provides foundational networking, peer discovery,
-heartbeat monitoring, peer status management, resource monitoring, and task
-scheduling components.
+The current prototype includes UDP peer communication, reusable TCP task transport, peer discovery and registry management, heartbeat monitoring, Kademlia-style DHT lookup, resource monitoring and task queue/scheduling/execution.
 
-The project is still under development. It should not yet be described as a
-complete distributed task execution platform.
+The presence of a component does not by itself mean that every production capability is complete. Use the tests and operations guide to verify supported behaviour.
 
-## 2. Current Runtime Architecture
+## 2. Current repository layout
 
-The runtime starts an individual MeshWeaver node that communicates with
-other nodes through UDP.
-
-### Runtime startup flow
-
-1. The command-line entry point in `meshweaver.__main__` parses the node's
-   listening host, port, and optional bootstrap peer arguments.
-2. `NodeConfig` validates the listening configuration before the UDP listener
-   starts.
-3. A `Node` instance generates a unique node ID and provides basic metadata.
-4. `PeerRegistry` is created to maintain known peer records.
-5. `PeerDiscovery` is connected to the shared peer registry.
-6. `start_udp_listener` creates an asyncio UDP endpoint.
-7. Incoming datagrams are decoded into protocol `Message` objects.
-8. The runtime message handler processes PING, PONG, and ERROR messages.
-9. Incoming PING/PONG messages are used to discover or update peer records.
-10. `HeartbeatManager` starts a background thread to periodically monitor
-    active peers.
-11. A thread-safe transport adapter schedules heartbeat UDP sends on the
-    asyncio event loop.
-12. The peer status monitor reports changes between ACTIVE and INACTIVE.
-13. On shutdown, the heartbeat manager and status monitor are stopped before
-    the UDP listener is closed.
-
-## 3. Networking and Peer Discovery
-
-### UDP communication
-
-Module: `network/udp.py`
-
-Responsibilities:
-
-- Start an asyncio UDP listener.
-- Receive incoming datagrams.
-- Decode messages using the protocol decoder.
-- Pass decoded messages to the configured message handler.
-- Close the UDP transport during shutdown.
-
-### Message protocol
-
-Module: `network/protocol.py`
-
-The current protocol supports:
-
-| Message type | Purpose |
-|---|---|
-| PING | Request a peer heartbeat response |
-| PONG | Respond to a PING request |
-| ERROR | Communicate an error message |
-
-Messages contain a sender ID, message ID, timestamp, version, and payload.
-
-Messages are serialized and decoded using JSON.
-
-### Peer discovery
-
-Module: `network/discovery.py`
-
-Responsibilities:
-
-- Discover peers from incoming PING and PONG messages.
-- Register previously unknown peers.
-- Update the address and last-seen information of known peers.
-- Handle duplicate discovery messages.
-- Preserve existing peer metadata when updating a discovered peer.
-
-Messages originating from the local node are ignored by the runtime handler.
-
-### Peer registry
-
-Module: `network/peer_registry.py`
-
-The registry provides thread-safe in-memory storage of peer records.
-
-Each peer record contains:
-
-- Node ID
-- Host address
-- UDP port
-- Peer status
-- CPU usage metadata
-- Last-seen timestamp
-
-Supported peer states:
-
-- ACTIVE
-- INACTIVE
-
-The registry supports registration, lookup, updates, removal, and inactive
-peer cleanup.
-
-## 4. Heartbeat Monitoring
-
-Module: `network/heartbeat.py`
-
-`HeartbeatManager` monitors registered active peers using periodic PING/PONG
-messages.
-
-Responsibilities:
-
-- Send heartbeat PING messages to active peers.
-- Track pending heartbeat requests.
-- Match PONG responses with pending requests.
-- Calculate round-trip time (RTT).
-- Update peer last-seen timestamps.
-- Mark peers INACTIVE when heartbeat requests expire.
-- Stop its background thread gracefully.
-
-The runtime uses the configured heartbeat interval and timeout from
-`NodeConfig`.
-
-Default settings:
-
-| Setting | Default |
-|---|---:|
-| Heartbeat interval | 5 seconds |
-| Heartbeat timeout | 15 seconds |
-
-The runtime uses `ThreadSafeUDPTransport` to safely send packets from the
-heartbeat background thread through the asyncio UDP transport.
-
-A peer status monitor checks the registry periodically and logs status
-transitions.
-
-## 5. Configuration
-
-Module: `config.py`
-
-`NodeConfig` validates node startup configuration, including:
-
-- Listening host
-- Listening port
-- Heartbeat interval
-- Heartbeat timeout
-- Bootstrap peer configuration
-
-Invalid configuration is rejected before the UDP listener starts.
-
-## 6. Current Module Responsibilities
-
-| Module | Responsibility |
-|---|---|
-| `node.py` | Node identity and basic metadata |
-| `config.py` | Validated node configuration |
-| `network/protocol.py` | Message types, serialization, and validation |
-| `network/udp.py` | Async UDP listener and message callbacks |
-| `network/discovery.py` | Peer discovery and peer updates |
-| `network/peer_registry.py` | Thread-safe peer records and status |
-| `network/heartbeat.py` | Heartbeat requests, RTT, and timeout detection |
-| `__main__.py` | CLI startup, runtime integration, and shutdown |
-| `tasks/task.py` | Task data model |
-| `tasks/task_queue.py` | Task queue operations |
-| `tasks/scheduler.py` | Selects an eligible peer using available CPU metadata |
-| `resource_monitor.py` | Local resource monitoring |
-
-## 7. Running MeshWeaver
-
-Run commands from the repository root with the virtual environment activated.
-
-### Start a node
-
-```bash
-python -m meshweaver --host 127.0.0.1 --port 9000
+```text
+MeshWeaver/
+├── .github/workflows/          # CI workflows
+├── docs/                       # Architecture, operations and progress docs
+├── reports/                    # Review evidence and test records
+├── scripts/                    # Demonstration and utility scripts
+├── src/meshweaver/
+│   ├── __main__.py             # CLI and runtime composition/lifecycle
+│   ├── config.py               # NodeConfig and validation
+│   ├── node.py                 # Node identity and metadata
+│   ├── network/
+│   │   ├── protocol.py         # JSON message model/encoding/decoding
+│   │   ├── udp.py              # asyncio UDP listener
+│   │   ├── tcp.py              # asyncio TCP server/client and framing
+│   │   ├── discovery.py        # Peer discovery from protocol messages
+│   │   ├── peer_registry.py    # Peer records, endpoints and status
+│   │   ├── heartbeat.py        # PING/PONG health checks and timeout tracking
+│   │   └── dht.py              # Kademlia IDs, buckets, routing and lookups
+│   ├── monitoring/
+│   │   └── resource_monitor.py # Local CPU/RAM snapshots
+│   └── tasks/
+│       ├── task.py             # Task model and lifecycle status
+│       ├── queue.py            # In-memory task queue
+│       ├── scheduler.py        # Resource-aware peer selection
+│       ├── serializer.py       # Optional callable serialization and hashing
+│       └── executor.py         # Task submission, dispatch and result handling
+├── tests/                      # Pytest suite
+├── pyproject.toml              # Packaging, optional dependencies and tooling
+├── README.md
+└── .gitignore
 ```
 
-### Start a second node and send an initial PING
+This is a map of the current repository, not a list of planned files. Do not create empty modules merely to make the tree resemble a future design.
 
-Open another terminal:
+## 3. Runtime composition
 
-```bash
-python -m meshweaver --host 127.0.0.1 --port 9001 --peer-host 127.0.0.1 --peer-port 9000 --ping
-```
+The command-line entry point in `meshweaver.__main__` composes the runtime:
 
-### Stop a node
+1. Parse CLI arguments and build a validated `NodeConfig`.
+2. Create the local `Node` identity and `PeerRegistry`.
+3. Create peer discovery and heartbeat components using the shared registry.
+4. Start the asyncio UDP listener and route decoded messages to the runtime message handler.
+5. Initialize `KademliaDHT`, attach its runtime transport and synchronize known registry peers.
+6. Initialize the TCP task transport and its message-handling callback.
+7. Initialize `TaskExecutor` and the task queue/scheduling workflow.
+8. Start background loops for heartbeat/status checks, resource sampling and updates, DHT lookups, bootstrap probing and task dispatch as configured.
+9. Stop background work and close transports during shutdown.
 
-Press `CTRL+C` in its terminal.
+The entry point still owns several orchestration loops. Extracting these into dedicated runtime modules may improve maintainability, but should be done as a separate refactor with import compatibility and integration tests.
 
-The runtime stops the heartbeat manager, stops the peer status monitor,
-closes the UDP listener, and exits.
+## 4. Networking
 
-## 8. Testing
+### UDP and protocol
 
-Run all tests:
+- `network/udp.py` provides the asyncio datagram listener.
+- `network/protocol.py` defines the JSON message representation and encoding, decoding and validation helpers.
+- UDP handles peer discovery, PING/PONG heartbeat, DHT messages, resource updates and fallback task communication.
 
-```bash
-python -m pytest -q
-```
+### TCP task transport
 
-Run code quality checks:
+- `network/tcp.py` provides reusable asyncio TCP server, client and connection functionality.
+- TCP messages use four-byte length-prefixed frames.
+- The transport includes frame-size validation, write timeouts and graceful shutdown.
+- The runtime uses TCP for task assignment and task result delivery.
+- `TaskExecutor` prefers TCP when a destination peer's TCP endpoint is known.
+- UDP is used when the peer's TCP endpoint is unavailable.
+- If a TCP send fails, the task is reset and requeued for a later dispatch attempt. The executor does not immediately retry that assignment over UDP.
 
-```bash
-ruff check src tests
-```
+The default TCP listen port is `0`, allowing the operating system to assign an available port. The runtime advertises the active TCP port through peer heartbeat information.
 
-Run the UDP integration tests:
+TCP ingress checks the claimed sender against the known peer registry and validates the observed remote IP address. These checks provide endpoint and registry validation, not cryptographic peer authentication.
 
-```bash
-python -m pytest -q tests/test_udp_integration.py
-```
+### Peer registry and discovery
 
-Run the peer runtime integration test:
+- `network/peer_registry.py` stores peer records, status, endpoint and resource metadata.
+- `network/discovery.py` processes discovery messages and updates the shared registry.
+- The registry is in-memory; it is not a persistent peer database.
 
-```bash
-python -m pytest -q tests/test_peer_runtime_integration.py -v
-```
+### Heartbeat
 
-The peer runtime integration test verifies:
+`network/heartbeat.py` tracks heartbeat requests, matches responses, records round-trip timing and detects peers whose requests time out.
 
-- Two live UDP endpoints.
-- Peer discovery and registry updates.
-- Bidirectional heartbeat communication.
-- Heartbeat RTT recording.
-- Peer failure detection.
-- ACTIVE-to-INACTIVE status transition.
-- UDP transport cleanup.
+Runtime defaults are configured through `NodeConfig` (5-second heartbeat interval and 15-second timeout by default).
 
-## 9. Current Limitations
+### DHT
 
-The following capabilities still require further development:
+`network/dht.py` currently contains the DHT implementation in one module, including node-ID validation/conversion, XOR distance, K-buckets, routing table, lookup result models and `KademliaDHT`.
 
-- UDP does not guarantee delivery, ordering, or duplicate suppression.
-- There is no authentication or message encryption.
-- Automatic recovery and re-probing of INACTIVE peers are not implemented.
-- Peer information is stored in memory and is not persistent.
-- The protocol currently supports PING, PONG, and ERROR messages only.
-- Remote task assignment and execution are not yet integrated.
-- Task acknowledgement, retry, and result delivery are not yet implemented.
-- Resource monitoring is not yet fully integrated into network resource updates.
-- The runtime does not yet provide a complete production service lifecycle.
-- Multi-node deployment and network failure scenarios require additional testing.
+The runtime handles FIND_NODE and NODES messages, synchronizes known registry peers into the DHT routing table and performs periodic network lookups.
 
-## 10. Engineering Priorities
+The proposed future package split (`network/dht/routing.py`, `network/dht/storage.py`, etc.) is not yet present. Do not describe DHT storage as implemented until a storage component and its tests exist.
 
-1. Complete automated integration testing for networking and heartbeat behavior.
-2. Improve peer recovery and lifecycle management.
-3. Integrate resource monitoring with peer resource updates.
-4. Define and implement task assignment and result message contracts.
-5. Integrate task scheduling with discovered peer information.
-6. Implement remote task execution and acknowledgement handling.
-7. Add authentication and secure communication.
-8. Perform broader multi-node testing and deployment validation.
+## 5. Monitoring and resource information
+
+- `monitoring/resource_monitor.py` collects local CPU/RAM snapshots.
+- Runtime code in `__main__.py` samples resource information and sends RESOURCE_UPDATE messages to peers.
+- Incoming RESOURCE_UPDATE messages are accepted only from known peers whose registered UDP host and port match the observed sender address.
+- Resource metadata can inform peer selection and task scheduling.
+
+Resource sampling and update orchestration are still part of the runtime entry point. A separate general-purpose `gossip.py` module does not currently exist.
+
+## 6. Task subsystem
+
+- `tasks/task.py`: task data model and task status.
+- `tasks/queue.py`: in-memory queue operations.
+- `tasks/scheduler.py`: selects an eligible peer using available peer/resource metadata.
+- `tasks/serializer.py`: optional cloudpickle-backed serialization and SHA-256 hash helpers.
+- `tasks/executor.py`: task submission, dispatch coordination and result processing used by the runtime.
+
+The runtime supports registered task handlers and handles TASK_ASSIGN and TASK_RESULT messages over TCP-preferred transport. UDP is used when the destination peer's TCP endpoint is unavailable.
+
+If a TCP send fails, the task is reset and requeued for a later dispatch attempt. This is not an immediate UDP retry.
+
+Built-in handlers include ordinary registered operations such as `echo`, `sum` and `sha256`.
+
+The serialized callable demonstration is separate from the established ordinary task-handler runtime path. Secure remote serialized-callable execution is not yet an established capability of the main runtime.
+
+## 7. Security and limitations
+
+The current source tree does not contain a complete TLS, cryptographic peer authentication or signature implementation. Do not expose the prototype to untrusted networks as if it were a hardened service.
+
+TCP ingress performs registry and observed-IP checks, but these are not cryptographic authentication. Incoming RESOURCE_UPDATE messages also validate known peer and observed UDP endpoint information.
+
+The UDP task-assignment path still requires a complete trusted-peer authorization boundary.
+
+Cloudpickle deserialization can execute arbitrary code. Only use serialized callables between trusted processes in controlled environments. Do not accept serialized tasks from unknown peers.
+
+A safer deployment requires authentication, authorization, transport security, execution isolation, resource limits and a restricted task policy. These protections are not yet fully implemented.
+
+Other limitations include in-memory peer/task state and the need for broader multi-host and failure-injection testing.
+
+## 8. Test strategy
+
+Tests currently live directly under `tests/`; the repository does not yet use `tests/unit/`, `tests/integration/` and `tests/system/` subdirectories.
+
+Keep the current test paths stable until a deliberate test-layout migration updates pytest discovery, imports and CI together.
+
+Run the complete suite and Ruff checks as described in [Development](development.md).
