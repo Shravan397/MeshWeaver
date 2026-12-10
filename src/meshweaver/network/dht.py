@@ -127,6 +127,16 @@ def xor_distance(node_id_a: NodeID, node_id_b: NodeID) -> int:
     return node_id_to_int(node_id_a) ^ node_id_to_int(node_id_b)
 
 
+def hash_node_id(node_id: NodeID) -> int:
+    """Return the deterministic 160-bit integer identifier for node_id."""
+    return node_id_to_int(node_id)
+
+
+def calculate_distance(node_a: NodeID, node_b: NodeID) -> int:
+    """Calculate the Kademlia XOR distance between two node IDs."""
+    return xor_distance(node_a, node_b)
+
+
 def _validate_peer_record(peer: PeerRecord) -> PeerRecord:
     """Validate that a PeerRecord has well-formed required fields."""
     if not isinstance(peer, PeerRecord):
@@ -821,19 +831,70 @@ class KademliaDHT:
             )
             return False
 
+        if not isinstance(nodes, list):
+            logger.debug(
+                "Ignoring NODES response for %s with non-list nodes",
+                request_id,
+            )
+            return False
+
+        validated_nodes: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for raw_entry in nodes:
+            try:
+                candidate = coerce_peer_record(
+                    raw_entry,
+                    default_status=PeerStatus.INACTIVE,
+                )
+            except (
+                MalformedPeerError,
+                InvalidNodeIDError,
+                ValueError,
+                TypeError,
+            ) as exc:
+                logger.debug(
+                    "Dropping malformed entry in NODES response %s: %s",
+                    request_id,
+                    exc,
+                )
+                continue
+
+            if node_id_to_int(candidate.node_id) == self._local_int_id:
+                continue
+
+            cand_key = canonical_node_key(candidate.node_id)
+            if cand_key in seen_keys:
+                continue
+            seen_keys.add(cand_key)
+
+            normalized_entry: dict[str, Any] = {
+                "node_id": candidate.node_id,
+                "host": candidate.host,
+                "port": candidate.port,
+            }
+            if isinstance(raw_entry, dict) and "status" in raw_entry:
+                normalized_entry["status"] = raw_entry["status"]
+            validated_nodes.append(normalized_entry)
+
         if node_id_to_int(message.sender_id) != self._local_int_id:
+            existing_sender = self.registry.get_peer(message.sender_id)
+            sender_status = (
+                existing_sender.status
+                if existing_sender is not None
+                else PeerStatus.INACTIVE
+            )
             self.register_or_update_peer(
                 PeerRecord(
                     node_id=message.sender_id,
                     host=addr[0],
                     port=addr[1],
-                    status=PeerStatus.ACTIVE,
+                    status=sender_status,
                     last_seen=time.time(),
                 ),
                 sync_registry=True,
             )
 
-        pending.future.set_result(list(nodes))
+        pending.future.set_result(validated_nodes)
         return True
 
     def handle_message(

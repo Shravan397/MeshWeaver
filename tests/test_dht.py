@@ -1105,3 +1105,183 @@ def test_register_or_update_peer_preserves_tcp_port_in_registry() -> None:
     updated = registry.get_peer("peer-tcp")
     assert updated is not None
     assert updated.tcp_port == 19601
+
+
+def test_hash_node_id_and_calculate_distance_aliases() -> None:
+    """hash_node_id and calculate_distance match deterministic XOR semantics."""
+    from meshweaver.network.dht import calculate_distance, hash_node_id
+
+    assert hash_node_id("node-alpha") == node_id_to_int("node-alpha")
+    assert calculate_distance("node-alpha", "node-alpha") == 0
+    assert calculate_distance("node-alpha", "node-beta") == calculate_distance(
+        "node-beta", "node-alpha"
+    )
+
+
+def test_nodes_response_deduplicates_and_filters_self_and_malformed() -> None:
+    """NODES response validation drops local node, duplicates, and bad entries."""
+
+    async def scenario() -> None:
+        dht = KademliaDHT(local_node_id="node-local")
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[list[dict]] = loop.create_future()
+        request_id = "req-dedup-filter"
+
+        dht._pending_requests[request_id] = _PendingRequest(
+            future=future,
+            expected_peer_id="node-peer-1",
+            expected_endpoints=frozenset({("127.0.0.1", 9501)}),
+        )
+
+        msg = Message(
+            type=MessageType.NODES,
+            sender_id="node-peer-1",
+            payload={
+                "request_id": request_id,
+                "nodes": [
+                    {"node_id": "node-cand-1", "host": "127.0.0.1", "port": 9502},
+                ],
+            },
+        )
+        msg.payload["nodes"] = [
+            {"node_id": "node-local", "host": "127.0.0.1", "port": 9500},
+            {"node_id": "node-cand-1", "host": "127.0.0.1", "port": 9502},
+            {"node_id": "node-cand-1", "host": "127.0.0.1", "port": 9502},
+        ]
+
+        assert dht.handle_nodes_response(msg, ("127.0.0.1", 9501)) is True
+        resolved = await future
+        assert resolved == [
+            {"node_id": "node-cand-1", "host": "127.0.0.1", "port": 9502}
+        ]
+
+        bad_msg = Message(
+            type=MessageType.NODES,
+            sender_id="node-peer-1",
+            payload={
+                "request_id": "req-bad-entry",
+                "nodes": [
+                    {"node_id": "node-cand-1", "host": "127.0.0.1", "port": 9502},
+                ],
+            },
+        )
+        bad_msg.payload["nodes"] = [
+            {"node_id": "", "host": "127.0.0.1", "port": 9503},
+        ]
+        with pytest.raises(ProtocolValidationError):
+            dht.handle_message(bad_msg, ("127.0.0.1", 9501))
+
+    asyncio.run(scenario())
+
+
+def test_five_independent_dht_nodes_iterative_convergence() -> None:
+    """Five independent UDP DHT nodes converge without preloaded full topology."""
+
+    async def scenario() -> None:
+        nodes = []
+        for idx in range(5):
+            dht, tr, port = await _spawn_dht_node(f"node-{idx}", lookup_timeout=0.35)
+            nodes.append((dht, tr, port))
+
+        try:
+            # Chain topology: 0 -> 1 -> 2 -> 3 -> 4 (no node knows all peers)
+            for idx in range(4):
+                dht_curr, _, _ = nodes[idx]
+                _, _, next_port = nodes[idx + 1]
+                dht_curr.register_or_update_peer(
+                    PeerRecord(
+                        node_id=f"node-{idx + 1}",
+                        host="127.0.0.1",
+                        port=next_port,
+                        status=PeerStatus.ACTIVE,
+                    )
+                )
+
+            dht_0 = nodes[0][0]
+            result = await dht_0.lookup_peers(target_id="node-4")
+
+            assert result.network_queried is True
+            assert result.failed_peer_ids == []
+            discovered_ids = [p.node_id for p in result.peers]
+            assert len(discovered_ids) == len(set(discovered_ids))
+            assert {"node-1", "node-2", "node-3", "node-4"}.issubset(
+                set(discovered_ids)
+            )
+            assert discovered_ids == sorted(
+                discovered_ids,
+                key=lambda nid: xor_distance("node-4", nid),
+            )
+            assert dht_0._pending_requests == {}
+
+            # Indirectly discovered candidate on node-4 remains INACTIVE until verified
+            nodes[4][0].register_or_update_peer(
+                PeerRecord(
+                    node_id="node-5-unverified",
+                    host="127.0.0.1",
+                    port=9999,
+                    status=PeerStatus.ACTIVE,
+                )
+            )
+            await dht_0.lookup_peers(target_id="node-5-unverified", max_iterations=1)
+            rt_cand = dht_0.routing_table.find_peer("node-5-unverified")
+            assert rt_cand is not None
+            assert rt_cand.status == PeerStatus.INACTIVE
+        finally:
+            for _, tr, _ in nodes:
+                tr.close()
+
+    asyncio.run(scenario())
+
+
+def test_peer_recovery_and_concurrent_or_cancelled_lookups() -> None:
+    """Verify peer recovery after inactive state, cancellation, and concurrency."""
+
+    async def scenario() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "peer-flaky", "127.0.0.1", 9601, status=PeerStatus.ACTIVE
+        )
+        dht = KademliaDHT(local_node_id="node-local", registry=registry)
+        assert dht.routing_table.find_peer("peer-flaky") is not None
+
+        # Mark inactive -> pruned from routing table
+        registry.update_peer("peer-flaky", status=PeerStatus.INACTIVE)
+        dht.sync_from_registry()
+        assert dht.routing_table.find_peer("peer-flaky") is None
+
+        # Recover back to active -> restored into routing table
+        registry.update_peer("peer-flaky", status=PeerStatus.ACTIVE)
+        dht.sync_from_registry()
+        assert dht.routing_table.find_peer("peer-flaky") is not None
+
+        # Cancelled lookup cleans up cleanly
+        started = asyncio.Event()
+
+        async def slow_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+            started.set()
+            await asyncio.sleep(5.0)
+            return []
+
+        task = asyncio.create_task(
+            dht.lookup_peers(target_id="target-cancel", query_fn=slow_query)
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert dht._pending_requests == {}
+
+        # Simultaneous lookups complete independently without interference
+        async def fast_query(peer: PeerRecord, target_id: object) -> list[PeerRecord]:
+            await asyncio.sleep(0.01)
+            return [make_peer(f"disc-for-{target_id}", port=9699)]
+
+        res_a, res_b = await asyncio.gather(
+            dht.lookup_peers(target_id="alpha", query_fn=fast_query),
+            dht.lookup_peers(target_id="beta", query_fn=fast_query),
+        )
+        assert any(p.node_id == "disc-for-alpha" for p in res_a.peers)
+        assert any(p.node_id == "disc-for-beta" for p in res_b.peers)
+        assert dht._pending_requests == {}
+
+    asyncio.run(scenario())
