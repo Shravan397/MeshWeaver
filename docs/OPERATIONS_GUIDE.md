@@ -60,7 +60,7 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-For the optional mid-review serialization demonstration, install cloudpickle:
+For remote serialized-callable tasks and the optional mid-review serialization demonstration, install cloudpickle:
 
 ```bash
 python -m pip install -e ".[dev,mid-review]"
@@ -134,6 +134,8 @@ At a high level, the runtime supports:
 7. Returning a task result message.
 8. Updating task execution/result state.
 
+The `TaskExecutor.submit_serialized_task(function, *args, **kwargs)` API can send a Python callable and its arguments to a worker. Install the `mid-review` extra first. Use this only between trusted peers: cloudpickle deserialization can execute arbitrary code, and SHA-256 hashes do not authenticate the sender.
+
 If a TCP send fails, the task is reset and requeued for a later dispatch attempt. It is not immediately retried over UDP.
 
 Built-in handlers include:
@@ -188,7 +190,7 @@ python -m pytest -q tests/test_peer_runtime_integration.py -v
 - **Peer becomes INACTIVE:** inspect heartbeat logs, endpoint configuration and process availability.
 - **TCP connection fails:** verify the peer's advertised TCP endpoint and ensure the TCP listener is running and reachable.
 - **Task is requeued after TCP failure:** check the destination peer's advertised TCP endpoint, listener status and firewall configuration.
-- **Serialization demo cannot import cloudpickle:** install the `mid-review` optional dependency group.
+- **Serialized task or serialization demo cannot import cloudpickle:** install the `mid-review` optional dependency group.
 - **Tests fail after a module move:** search for stale imports in source, tests, scripts and documentation before changing the implementation again.
 
 ## 12. Security warning

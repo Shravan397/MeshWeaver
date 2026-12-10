@@ -17,7 +17,8 @@
 - Task model, in-memory queue, resource-aware peer selection and executor.
 - TCP-preferred task assignment and result delivery.
 - UDP task communication when the destination peer's TCP endpoint is unavailable.
-- Optional callable serialization and SHA-256 integrity helpers.
+- Optional remote callable serialization and execution via cloudpickle, with SHA-256 integrity checks (trusted peers only).
+- Live terminal dashboard for node, peer, resource, DHT and task monitoring.
 - Automated tests and Ruff linting.
 
 ## Important current boundaries
@@ -32,16 +33,16 @@
 - The UDP task-assignment path still requires a complete trusted-peer authorization boundary.
 - DHT logic currently lives in `network/dht.py`; the proposed DHT package split is future work.
 - Resource sampling and update orchestration still includes logic in the runtime entry point; a separate gossip module is not yet present.
-- TLS, cryptographic peer authentication, signatures and a dashboard are not implemented.
+- TLS, cryptographic peer authentication and message signatures are not implemented.
 - Peer and task state are primarily in-memory.
-- Secure remote serialized-callable execution is not yet an established runtime capability.
+- Serialized callable execution is supported for trusted peers only; the runtime does not cryptographically authenticate peers or isolate deserialized code.
 
 ## Requirements
 
 - Python 3.10 or newer.
 - Core runtime has no mandatory third-party dependencies.
 - Development tools: pytest and Ruff.
-- The mid-review serialization demonstration optionally uses cloudpickle.
+- Cloudpickle is optional; install the `mid-review` extra before using remote serialized-callable tasks or the mid-review serialization demonstration.
 
 ## Installation
 
@@ -105,6 +106,6 @@ The demo is a controlled local demonstration. Its callable serialization checks 
 
 ## Security warning
 
-Cloudpickle deserialization can execute arbitrary code. Only use serialized callables between trusted processes in a controlled environment. Do not accept serialized callables from unknown peers.
+Cloudpickle deserialization can execute arbitrary code. Only use serialized callables between trusted processes in a controlled environment. Do not accept serialized callables from unknown peers. SHA-256 integrity hashes detect corruption; they do not authenticate the sender.
 
 MeshWeaver does not yet provide a complete authentication and secure-execution boundary. Endpoint checks and SHA-256 integrity digests do not provide cryptographic peer authentication.

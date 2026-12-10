@@ -585,6 +585,7 @@ class KademliaDHT:
                     ram_total_mb=record.ram_total_mb,
                     ram_available_mb=record.ram_available_mb,
                     resource_timestamp=record.resource_timestamp,
+                    tcp_port=record.tcp_port,
                 )
             else:
                 self.registry.update_peer(
@@ -599,6 +600,7 @@ class KademliaDHT:
                     ram_total_mb=record.ram_total_mb,
                     ram_available_mb=record.ram_available_mb,
                     resource_timestamp=record.resource_timestamp,
+                    tcp_port=record.tcp_port,
                 )
             self._registry_synced_ids.add(record.node_id)
 
@@ -620,21 +622,57 @@ class KademliaDHT:
     def sync_from_registry(self) -> int:
         """Synchronize PeerRegistry state into the routing table.
 
-        Active registry peers are inserted or refreshed, while inactive or
-        evicted/removed registry peers are pruned from the routing table.
-        Returns the number of active peers synced.
+        Active peers are deduplicated by endpoint, keeping the most recently
+        seen peer. Inactive or removed peers are pruned from the routing table.
+        Returns the number of active peers successfully synced.
         """
         synced = 0
         registry_peers = self.registry.get_all_peers()
+
+        # Group ACTIVE peers by endpoint and choose a deterministic survivor.
+        active_by_endpoint: dict[tuple[str, int], PeerRecord] = {}
+
+        for peer in registry_peers:
+            if peer.status != PeerStatus.ACTIVE:
+                continue
+
+            endpoint = (peer.host, peer.port)
+            current = active_by_endpoint.get(endpoint)
+
+            if current is None or (
+                peer.last_seen,
+                peer.node_id,
+            ) > (
+                current.last_seen,
+                current.node_id,
+            ):
+                active_by_endpoint[endpoint] = peer
+
+        # Remove duplicate registry records before synchronizing the snapshot.
+        active_survivors = list(active_by_endpoint.values())
+        for peer in active_survivors:
+            self.registry.evict_endpoint_duplicates(
+                peer.node_id,
+                peer.host,
+                peer.port,
+            )
+
         active_registry_ids: set[str] = set()
 
         for peer in registry_peers:
             self._registry_synced_ids.add(peer.node_id)
+
             if peer.status == PeerStatus.INACTIVE:
                 self.routing_table.remove_peer(peer.node_id)
                 continue
 
+            # Ignore active records that lost endpoint deduplication.
+            survivor = active_by_endpoint.get((peer.host, peer.port))
+            if survivor is None or survivor.node_id != peer.node_id:
+                continue
+
             active_registry_ids.add(peer.node_id)
+
             if self.register_or_update_peer(peer, sync_registry=False):
                 synced += 1
 

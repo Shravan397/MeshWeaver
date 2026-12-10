@@ -45,8 +45,8 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-The `mid-review` optional dependency group adds cloudpickle for the
-serialization demonstration:
+The `mid-review` optional dependency group adds cloudpickle for remote
+serialized-callable tasks and the serialization demonstration:
 
 ```bat
 python -m pip install -e ".[dev,mid-review]"
@@ -121,6 +121,6 @@ subdirectories may be introduced later, once pytest discovery and CI paths are
 updated together.
 
 Dedicated TCP transport, a separate resource-gossip module, DHT storage,
-security modules and a dashboard are planned architectural extensions, not
+security modules are planned architectural extensions, not
 existing implementations. Add them only with a defined interface, working
 implementation and tests.
