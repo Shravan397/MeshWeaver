@@ -2,6 +2,7 @@
 """Asynchronous task queue and task lookup."""
 
 import asyncio
+from dataclasses import replace
 
 from meshweaver.tasks.task import Task, TaskStatus
 
@@ -85,6 +86,10 @@ class TaskQueue:
             return None
 
         return self._tasks.get(task_id)
+
+    def get_all_tasks(self) -> list[Task]:
+        """Return detached snapshots of all tasks stored in the queue."""
+        return [replace(task) for task in self._tasks.values()]
 
     def size(self) -> int:
         """Return the number of tasks waiting for execution."""

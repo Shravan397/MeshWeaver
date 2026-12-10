@@ -1,8 +1,10 @@
+
 import argparse
 import asyncio
 import json
 import logging
 
+from .cli.dashboard import run_dashboard
 from .config import NodeConfig
 from .monitoring.resource_monitor import (
     ResourceMonitor,
@@ -465,7 +467,7 @@ async def run_node(
     discovery = PeerDiscovery(peer_registry)
 
     resource_monitor = ResourceMonitor()
-    cpu_state: dict[str, float | None] = {"cpu_percent": 0.0}
+    cpu_state: dict[str, float | None] = {"cpu_percent": None}
     resource_state: dict[str, ResourceSnapshot | None] = {"snapshot": None}
 
     transport = None
@@ -552,20 +554,11 @@ async def run_node(
             tcp_port=tcp_port,
         )
 
-        print("\n" + "=" * 40)
-        print("       MESHWEAVER NODE")
-        print("=" * 40)
-        print("\nNode Information:")
-        print(json.dumps(node.get_info(), indent=4))
-        print("\nUDP Listener Started!")
-        print(f"Listening on: {address[0]}:{address[1]}")
-        print("\nHeartbeat Configuration:")
-        print(f"Interval: {config.heartbeat_interval_seconds} seconds")
-        print(f"Timeout: {config.heartbeat_timeout_seconds} seconds")
-
         if send_ping:
             if not config.bootstrap_peers:
-                raise ValueError("A bootstrap peer is required when --ping is enabled.")
+                raise ValueError(
+                    "A bootstrap peer is required when --ping is enabled."
+                )
 
             bootstrap_host, bootstrap_port = config.bootstrap_peers[0]
             ping = Message(
@@ -651,8 +644,21 @@ async def run_node(
             "and DHT lookup started."
         )
 
-        print("\nWaiting for incoming messages...")
-        print("Press CTRL+C to stop.\n")
+        background_tasks.append(
+            asyncio.create_task(
+                run_dashboard(
+                    node=node,
+                    config=config,
+                    peer_registry=peer_registry,
+                    cpu_state=cpu_state,
+                    resource_state=resource_state,
+                    dht=dht,
+                    task_executor=task_executor,
+                    udp_address=address,
+                    tcp_server=tcp_server,
+                )
+            )
+        )
 
         await asyncio.Event().wait()
 
@@ -682,11 +688,29 @@ async def run_node(
 
 def main() -> None:
     """Start the application."""
-    parser = argparse.ArgumentParser(description="Start a MeshWeaver network node.")
-    parser.add_argument("--host", default="127.0.0.1", help="IP address to listen on.")
-    parser.add_argument("--port", type=int, default=9000, help="UDP listening port.")
-    parser.add_argument("--peer-host", help="IP address of the bootstrap peer.")
-    parser.add_argument("--peer-port", type=int, help="Port of the bootstrap peer.")
+    parser = argparse.ArgumentParser(
+        description="Start a MeshWeaver network node."
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="IP address to listen on.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=9000,
+        help="UDP listening port.",
+    )
+    parser.add_argument(
+        "--peer-host",
+        help="IP address of the bootstrap peer.",
+    )
+    parser.add_argument(
+        "--peer-port",
+        type=int,
+        help="Port of the bootstrap peer.",
+    )
     parser.add_argument(
         "--ping",
         action="store_true",
