@@ -1,7 +1,9 @@
 
 import asyncio
+import ctypes
 import io
 import logging
+import sys
 import time
 from collections import deque
 from enum import Enum
@@ -423,6 +425,13 @@ def test_run_dashboard_refreshes_and_restores_cursor(
     objects = make_dashboard_objects()
     output = InteractiveOutput()
 
+    # This test verifies the ANSI refresh path, not Windows cls.
+    monkeypatch.setattr(
+        dashboard.sys,
+        "platform",
+        "linux",
+    )
+
     monkeypatch.setattr(
         dashboard.sys,
         "stdout",
@@ -493,3 +502,57 @@ def test_run_dashboard_restores_logging_handler_levels(
     finally:
         root_logger.removeHandler(stream_handler)
         stream_handler.close()
+
+
+def test_windows_virtual_terminal_mode_is_enabled_and_restored(
+    monkeypatch,
+):
+    class FakeKernel32:
+        def __init__(self):
+            self.modes = []
+
+        def GetConsoleMode(self, handle, mode_pointer):
+            ctypes.cast(
+                mode_pointer,
+                ctypes.POINTER(ctypes.c_uint32),
+            ).contents.value = 0x0001
+            return 1
+
+        def SetConsoleMode(self, handle, mode):
+            self.modes.append((handle.value, mode.value))
+            return 1
+
+    fake_kernel32 = FakeKernel32()
+
+    monkeypatch.setattr(dashboard.sys, "platform", "win32")
+    monkeypatch.setitem(
+        sys.modules,
+        "msvcrt",
+        type(
+            "FakeMsvcrt",
+            (),
+            {"get_osfhandle": staticmethod(lambda fd: 123)},
+        )(),
+    )
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: fake_kernel32,
+        raising=False,
+    )
+
+    class FakeOutput:
+        def fileno(self):
+            return 1
+
+    state = dashboard._enable_windows_virtual_terminal(FakeOutput())
+
+    assert state == (123, 0x0001)
+    assert fake_kernel32.modes == [(123, 0x0005)]
+
+    dashboard._restore_windows_console_mode(state)
+
+    assert fake_kernel32.modes == [
+        (123, 0x0005),
+        (123, 0x0001),
+    ]
