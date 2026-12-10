@@ -1,5 +1,4 @@
-﻿
-"""Distributed task dispatcher and worker execution for MeshWeaver."""
+﻿"""Distributed task dispatcher and worker execution for MeshWeaver."""
 
 from __future__ import annotations
 
@@ -14,9 +13,52 @@ from meshweaver.network.protocol import Message, MessageType, encode_message
 from meshweaver.network.tcp import MeshWeaverTCPClient
 from meshweaver.tasks.queue import TaskQueue
 from meshweaver.tasks.scheduler import select_best_peer
+from meshweaver.tasks.serializer import (
+    decode_base64,
+    deserialize_result,
+    deserialize_task,
+    encode_base64,
+    generate_result_hash,
+    generate_task_hash,
+    serialize_result,
+    serialize_task,
+    verify_result_hash,
+    verify_task_hash,
+)
 from meshweaver.tasks.task import Task, TaskStatus
 
 TaskHandler = Callable[[dict[str, Any]], Any | Awaitable[Any]]
+
+SERIALIZED_TASK_TYPE = "__serialized__"
+
+
+async def execute_serialized_task(
+    serialized_data: bytes,
+    expected_hash: str,
+) -> bytes:
+    """Verify, deserialize, execute a task, and serialize its result."""
+    if not verify_task_hash(serialized_data, expected_hash):
+        raise ValueError("Task hash verification failed")
+
+    function, args, kwargs = deserialize_task(serialized_data)
+
+    try:
+        outcome = function(*args, **kwargs)
+
+        if inspect.isawaitable(outcome):
+            outcome = await outcome
+
+        result = {
+            "status": TaskStatus.COMPLETED.value,
+            "result": outcome,
+        }
+    except Exception as exc:
+        result = {
+            "status": TaskStatus.FAILED.value,
+            "error": str(exc),
+        }
+
+    return serialize_result(result)
 
 
 def default_task_handlers() -> dict[str, TaskHandler]:
@@ -28,8 +70,8 @@ def default_task_handlers() -> dict[str, TaskHandler]:
     def handle_sum(payload: dict[str, Any]) -> dict[str, Any]:
         numbers = payload.get("numbers", [])
         if not isinstance(numbers, list) or not all(
-            isinstance(n, (int, float)) and not isinstance(n, bool)
-            for n in numbers
+            isinstance(number, (int, float)) and not isinstance(number, bool)
+            for number in numbers
         ):
             raise ValueError("'numbers' must be a list of numbers")
         return {"sum": sum(numbers)}
@@ -65,11 +107,11 @@ class TaskExecutor:
         self.transport = transport
         self.peer_registry = peer_registry
         self.config = config if config is not None else NodeConfig()
+        self.tcp_client = tcp_client
         self.task_queue = task_queue if task_queue is not None else TaskQueue()
         self.handlers: dict[str, TaskHandler] = (
             dict(handlers) if handlers is not None else default_task_handlers()
         )
-        self.tcp_client = tcp_client
         self._assigned_peers: dict[str, str] = {}
         self._assignment_attempts: dict[str, int] = {}
         self._results: dict[str, dict[str, Any]] = {}
@@ -83,6 +125,26 @@ class TaskExecutor:
     async def submit_task(self, task_type: str, payload: dict[str, Any]) -> Task:
         """Create a Task and enqueue it for peer dispatch."""
         task = Task(task_type=task_type, payload=payload)
+        await self.task_queue.enqueue(task)
+        return task
+
+    async def submit_serialized_task(
+        self,
+        function: Callable[..., Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> Task:
+        """Serialize and enqueue a task for remote execution."""
+        serialized_data = serialize_task(function, *args, **kwargs)
+
+        task = Task(
+            task_type=SERIALIZED_TASK_TYPE,
+            payload={
+                "serialized_data": encode_base64(serialized_data),
+                "task_hash": generate_task_hash(serialized_data),
+            },
+        )
+
         await self.task_queue.enqueue(task)
         return task
 
@@ -145,7 +207,6 @@ class TaskExecutor:
                     send = self.transport.send
 
                 send(encode_message(assign_msg), target_addr)
-
         except Exception:
             self._assigned_peers.pop(task.task_id, None)
             task.reset_for_retry()
@@ -158,7 +219,7 @@ class TaskExecutor:
         """Run an incoming TASK_ASSIGN and build a TASK_RESULT message."""
         task_id = message.payload.get("task_id")
         task_type = message.payload.get("task_type")
-        task_payload = message.payload.get("payload", {})
+        task_payload = message.payload.get("payload")
         attempt = message.payload.get("assignment_attempt")
 
         result_payload: dict[str, Any] = {
@@ -169,6 +230,7 @@ class TaskExecutor:
         if (
             not isinstance(task_id, str)
             or not isinstance(task_type, str)
+            or not isinstance(task_payload, dict)
             or isinstance(attempt, bool)
             or not isinstance(attempt, int)
             or attempt < 1
@@ -179,6 +241,61 @@ class TaskExecutor:
                     "error": "Invalid TASK_ASSIGN payload fields",
                 }
             )
+            return Message(
+                type=MessageType.TASK_RESULT,
+                sender_id=self.node_id,
+                payload=result_payload,
+            )
+
+        if task_type == SERIALIZED_TASK_TYPE:
+            try:
+                encoded_data = task_payload.get("serialized_data")
+                task_hash = task_payload.get("task_hash")
+
+                if not isinstance(encoded_data, str) or not isinstance(
+                    task_hash, str
+                ):
+                    raise ValueError("Invalid serialized task payload")
+
+                serialized_data = decode_base64(encoded_data)
+                serialized_result = await execute_serialized_task(
+                    serialized_data,
+                    task_hash,
+                )
+                result = deserialize_result(serialized_result)
+
+                if not isinstance(result, dict):
+                    raise ValueError("Serialized task produced an invalid result")
+            except Exception as exc:
+                result = {
+                    "status": TaskStatus.FAILED.value,
+                    "error": str(exc),
+                }
+                serialized_result = serialize_result(result)
+
+            result_status = result.get("status")
+            if result_status not in (
+                TaskStatus.COMPLETED.value,
+                TaskStatus.FAILED.value,
+            ):
+                result = {
+                    "status": TaskStatus.FAILED.value,
+                    "error": "Serialized task produced an invalid result status",
+                }
+                serialized_result = serialize_result(result)
+                result_status = TaskStatus.FAILED.value
+
+            result_payload.update(
+                {
+                    "status": result_status,
+                    "serialized_result": encode_base64(serialized_result),
+                    "result_hash": generate_result_hash(serialized_result),
+                }
+            )
+
+            if result_status == TaskStatus.FAILED.value:
+                result_payload["error"] = result["error"]
+
             return Message(
                 type=MessageType.TASK_RESULT,
                 sender_id=self.node_id,
@@ -200,9 +317,7 @@ class TaskExecutor:
             )
 
         try:
-            outcome = handler(
-                task_payload if isinstance(task_payload, dict) else {}
-            )
+            outcome = handler(task_payload)
             if inspect.isawaitable(outcome):
                 outcome = await outcome
 
@@ -237,9 +352,12 @@ class TaskExecutor:
 
         if (
             not isinstance(task_id, str)
-            or not isinstance(raw_status, str)
+            or not task_id
+            or raw_status
+            not in (TaskStatus.COMPLETED.value, TaskStatus.FAILED.value)
             or isinstance(attempt, bool)
             or not isinstance(attempt, int)
+            or attempt < 1
         ):
             return False
 
@@ -254,12 +372,51 @@ class TaskExecutor:
         if attempt != self._assignment_attempts.get(task_id):
             return False
 
+        if task.task_type == SERIALIZED_TASK_TYPE:
+            encoded_result = message.payload.get("serialized_result")
+            result_hash = message.payload.get("result_hash")
+
+            # Both successful and failed serialized executions must carry a
+            # verifiable serialized result envelope.
+            if not isinstance(encoded_result, str) or not isinstance(
+                result_hash, str
+            ):
+                return False
+
+            try:
+                serialized_result = decode_base64(encoded_result)
+
+                if not verify_result_hash(serialized_result, result_hash):
+                    return False
+
+                result = deserialize_result(serialized_result)
+
+                if (
+                    not isinstance(result, dict)
+                    or result.get("status") != raw_status
+                ):
+                    return False
+
+                if raw_status == TaskStatus.COMPLETED.value:
+                    if "result" not in result:
+                        return False
+                    message.payload["output"] = result["result"]
+                else:
+                    error = result.get("error")
+                    if not isinstance(error, str) or not error.strip():
+                        return False
+                    message.payload["error"] = error
+            except Exception:
+                return False
+        elif raw_status == TaskStatus.FAILED.value:
+            error = message.payload.get("error")
+            if not isinstance(error, str) or not error.strip():
+                return False
+
         if raw_status == TaskStatus.COMPLETED.value:
             task.update_status(TaskStatus.COMPLETED)
-        elif raw_status == TaskStatus.FAILED.value:
-            task.update_status(TaskStatus.FAILED)
         else:
-            return False
+            task.update_status(TaskStatus.FAILED)
 
         self._assigned_peers.pop(task_id, None)
         self._results[task_id] = dict(message.payload)

@@ -1025,3 +1025,49 @@ def test_network_failure_and_unsolicited_nodes_edge_cases() -> None:
             tr.close()
 
     asyncio.run(scenario())
+
+def test_sync_from_registry_deduplicates_active_endpoint_records() -> None:
+    """Keep the newest ACTIVE peer when multiple IDs share one endpoint."""
+    registry = PeerRegistry()
+    registry.register_peer(
+        "peer-older",
+        "127.0.0.1",
+        9500,
+        status=PeerStatus.ACTIVE,
+        last_seen=1000.0,
+    )
+    registry.register_peer(
+        "peer-newer",
+        "127.0.0.1",
+        9500,
+        status=PeerStatus.ACTIVE,
+        last_seen=2000.0,
+    )
+
+    dht = KademliaDHT(local_node_id="node-local", registry=registry)
+
+    # Run explicitly as well as through initialization to check repeatability.
+    dht.sync_from_registry()
+
+    active_registry_peers = [
+        peer
+        for peer in registry.get_all_peers()
+        if peer.status == PeerStatus.ACTIVE
+    ]
+    routing_peers = dht.routing_table.get_all_peers()
+
+    assert [peer.node_id for peer in active_registry_peers] == ["peer-newer"]
+    assert [peer.node_id for peer in routing_peers] == ["peer-newer"]
+
+    # A second synchronization must not reintroduce the duplicate.
+    dht.sync_from_registry()
+
+    active_registry_peers = [
+        peer
+        for peer in registry.get_all_peers()
+        if peer.status == PeerStatus.ACTIVE
+    ]
+    routing_peers = dht.routing_table.get_all_peers()
+
+    assert [peer.node_id for peer in active_registry_peers] == ["peer-newer"]
+    assert [peer.node_id for peer in routing_peers] == ["peer-newer"]

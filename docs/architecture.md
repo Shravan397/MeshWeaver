@@ -57,7 +57,8 @@ The command-line entry point in `meshweaver.__main__` composes the runtime:
 6. Initialize the TCP task transport and its message-handling callback.
 7. Initialize `TaskExecutor` and the task queue/scheduling workflow.
 8. Start background loops for heartbeat/status checks, resource sampling and updates, DHT lookups, bootstrap probing and task dispatch as configured.
-9. Stop background work and close transports during shutdown.
+9. Start the live terminal dashboard alongside the runtime loops.
+10. Stop background work and close transports during shutdown.
 
 The entry point still owns several orchestration loops. Extracting these into dedicated runtime modules may improve maintainability, but should be done as a separate refactor with import compatibility and integration tests.
 
@@ -117,7 +118,7 @@ Resource sampling and update orchestration are still part of the runtime entry p
 - `tasks/task.py`: task data model and task status.
 - `tasks/queue.py`: in-memory queue operations.
 - `tasks/scheduler.py`: selects an eligible peer using available peer/resource metadata.
-- `tasks/serializer.py`: optional cloudpickle-backed serialization and SHA-256 hash helpers.
+- `tasks/serializer.py`: optional cloudpickle-backed task/result serialization, Base64 transport encoding and SHA-256 integrity helpers.
 - `tasks/executor.py`: task submission, dispatch coordination and result processing used by the runtime.
 
 The runtime supports registered task handlers and handles TASK_ASSIGN and TASK_RESULT messages over TCP-preferred transport. UDP is used when the destination peer's TCP endpoint is unavailable.
@@ -126,7 +127,7 @@ If a TCP send fails, the task is reset and requeued for a later dispatch attempt
 
 Built-in handlers include ordinary registered operations such as `echo`, `sum` and `sha256`.
 
-The serialized callable demonstration is separate from the established ordinary task-handler runtime path. Secure remote serialized-callable execution is not yet an established capability of the main runtime.
+The executor also supports `submit_serialized_task()` for remote callable execution when the optional cloudpickle dependency is installed. The worker verifies the task hash, deserializes and executes the callable, then returns a serialized result with its own integrity hash. This is a trusted-peer-only capability, not a secure sandbox.
 
 ## 7. Security and limitations
 
