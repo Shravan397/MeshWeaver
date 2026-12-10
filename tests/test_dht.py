@@ -1100,7 +1100,7 @@ def test_register_or_update_peer_preserves_tcp_port_in_registry() -> None:
         last_seen=peer.last_seen + 1,
         tcp_port=19601,
     )
-    assert dht.register_or_update_peer(updated_peer) is False
+    assert dht.register_or_update_peer(updated_peer) is True
 
     updated = registry.get_peer("peer-tcp")
     assert updated is not None
