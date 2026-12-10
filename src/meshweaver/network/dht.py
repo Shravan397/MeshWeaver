@@ -585,6 +585,7 @@ class KademliaDHT:
                     ram_total_mb=record.ram_total_mb,
                     ram_available_mb=record.ram_available_mb,
                     resource_timestamp=record.resource_timestamp,
+                    tcp_port=record.tcp_port,
                 )
             else:
                 self.registry.update_peer(
@@ -599,6 +600,7 @@ class KademliaDHT:
                     ram_total_mb=record.ram_total_mb,
                     ram_available_mb=record.ram_available_mb,
                     resource_timestamp=record.resource_timestamp,
+                    tcp_port=record.tcp_port,
                 )
             self._registry_synced_ids.add(record.node_id)
 

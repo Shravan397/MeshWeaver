@@ -1071,3 +1071,37 @@ def test_sync_from_registry_deduplicates_active_endpoint_records() -> None:
 
     assert [peer.node_id for peer in active_registry_peers] == ["peer-newer"]
     assert [peer.node_id for peer in routing_peers] == ["peer-newer"]
+
+
+
+def test_register_or_update_peer_preserves_tcp_port_in_registry() -> None:
+    """DHT registration must retain the peer TCP endpoint for task dispatch."""
+    registry = PeerRegistry()
+    dht = KademliaDHT(local_node_id="node-local", registry=registry)
+
+    peer = PeerRecord(
+        node_id="peer-tcp",
+        host="127.0.0.1",
+        port=9600,
+        status=PeerStatus.ACTIVE,
+        tcp_port=19600,
+    )
+    assert dht.register_or_update_peer(peer) is True
+
+    registered = registry.get_peer("peer-tcp")
+    assert registered is not None
+    assert registered.tcp_port == 19600
+
+    updated_peer = PeerRecord(
+        node_id="peer-tcp",
+        host="127.0.0.1",
+        port=9600,
+        status=PeerStatus.ACTIVE,
+        last_seen=peer.last_seen + 1,
+        tcp_port=19601,
+    )
+    assert dht.register_or_update_peer(updated_peer) is False
+
+    updated = registry.get_peer("peer-tcp")
+    assert updated is not None
+    assert updated.tcp_port == 19601
