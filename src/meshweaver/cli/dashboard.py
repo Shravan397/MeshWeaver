@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 import time
 from collections import deque
@@ -407,6 +408,69 @@ class _RecentEventHandler(logging.Handler):
             self.handleError(record)
 
 
+def _enable_windows_virtual_terminal(
+    stdout: Any,
+) -> tuple[int, int] | None:
+    """Enable ANSI escape processing for an interactive Windows console."""
+    if sys.platform != "win32":
+        return None
+
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(stdout.fileno())
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        mode = wintypes.DWORD()
+
+        if not kernel32.GetConsoleMode(
+            wintypes.HANDLE(handle),
+            ctypes.byref(mode),
+        ):
+            return None
+
+        original_mode = mode.value
+        enable_virtual_terminal = 0x0004
+
+        if original_mode & enable_virtual_terminal:
+            return None
+
+        if not kernel32.SetConsoleMode(
+            wintypes.HANDLE(handle),
+            wintypes.DWORD(original_mode | enable_virtual_terminal),
+        ):
+            return None
+
+        return handle, original_mode
+
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _restore_windows_console_mode(
+    console_state: tuple[int, int] | None,
+) -> None:
+    """Restore the Windows console mode after dashboard shutdown."""
+    if console_state is None:
+        return
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        handle, original_mode = console_state
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        kernel32.SetConsoleMode(
+            wintypes.HANDLE(handle),
+            wintypes.DWORD(original_mode),
+        )
+
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 async def run_dashboard(
     *,
     node: Any,
@@ -425,6 +489,12 @@ async def run_dashboard(
 
     is_interactive = bool(
         getattr(stdout, "isatty", lambda: False)()
+    )
+
+    console_state = (
+        _enable_windows_virtual_terminal(stdout)
+        if is_interactive
+        else None
     )
 
     events: deque[str] = deque(maxlen=MAX_EVENT_ROWS)
@@ -467,7 +537,10 @@ async def run_dashboard(
                 )
 
                 if is_interactive:
-                    stdout.write("\033[H\033[2J")
+                    if sys.platform == "win32":
+                        os.system("cls")
+                    else:
+                        stdout.write("\033[H\033[2J")
 
                 stdout.write(dashboard)
                 stdout.write("\n")
@@ -499,6 +572,9 @@ async def run_dashboard(
         for handler, original_level in muted_handlers:
             handler.setLevel(original_level)
 
-        if is_interactive:
-            stdout.write(RESET + "\033[?25h")
-            stdout.flush()
+        try:
+            if is_interactive:
+                stdout.write(RESET + "\033[?25h")
+                stdout.flush()
+        finally:
+            _restore_windows_console_mode(console_state)
