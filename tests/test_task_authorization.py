@@ -32,7 +32,9 @@ def test_trusted_peer_is_authorized(sender, endpoint, transport):
         (None, ("127.0.0.1", 9001), "udp"),
     ],
 )
-def test_untrusted_or_malformed_peer_is_rejected(sender, endpoint, transport):
+def test_untrusted_or_malformed_peer_is_rejected(
+    sender, endpoint, transport
+):
     assert not authorize_serialized_peer(
         sender, endpoint, TRUSTED, transport=transport
     )
