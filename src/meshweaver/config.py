@@ -71,7 +71,9 @@ class NodeConfig:
     # Explicit allowlist: (node_id, host, UDP port). Empty means serialized
     # task execution is disabled. TCP peers are matched by the configured host
     # because accepted TCP connections use ephemeral client source ports.
-    trusted_serialized_peers: list[tuple[str, str, int]] = field(default_factory=list)
+    trusted_serialized_peers: list[tuple[str, str, int]] = field(
+        default_factory=list
+    )
 
     def __post_init__(self) -> None:
         """Validate all configuration values after initialization."""
