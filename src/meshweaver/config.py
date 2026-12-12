@@ -68,6 +68,10 @@ class NodeConfig:
     heartbeat_interval_seconds: float = 5.0
     heartbeat_timeout_seconds: float = 15.0
     bootstrap_peers: list[tuple[str, int]] = field(default_factory=list)
+    # Explicit allowlist: (node_id, host, UDP port). Empty means serialized
+    # task execution is disabled. TCP peers are matched by the configured host
+    # because accepted TCP connections use ephemeral client source ports.
+    trusted_serialized_peers: list[tuple[str, str, int]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Validate all configuration values after initialization."""
@@ -94,6 +98,22 @@ class NodeConfig:
 
         if not isinstance(self.bootstrap_peers, (list, tuple)):
             raise ValueError("bootstrap_peers must be a list of (host, port) pairs")
+
+        if not isinstance(self.trusted_serialized_peers, (list, tuple)):
+            raise ValueError("trusted_serialized_peers must be a list of (node_id, host, UDP port) entries")
+
+        seen_trusted_ids: set[str] = set()
+        for index, peer in enumerate(self.trusted_serialized_peers):
+            if not isinstance(peer, (list, tuple)) or len(peer) != 3:
+                raise ValueError(f"trusted_serialized_peers[{index}] must be a (node_id, host, UDP port) entry")
+            node_id, host, port = peer
+            if not isinstance(node_id, str) or not node_id.strip() or node_id != node_id.strip():
+                raise ValueError(f"trusted_serialized_peers[{index}].node_id must be a non-empty string")
+            if node_id in seen_trusted_ids:
+                raise ValueError(f"trusted_serialized_peers contains duplicate node_id: {node_id}")
+            seen_trusted_ids.add(node_id)
+            _validate_host(host, f"trusted_serialized_peers[{index}].host")
+            _validate_port(port, f"trusted_serialized_peers[{index}].port")
 
         for index, peer in enumerate(self.bootstrap_peers):
             if not isinstance(peer, (list, tuple)) or len(peer) != 2:
