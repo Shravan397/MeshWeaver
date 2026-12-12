@@ -123,7 +123,10 @@ class NodeConfig:
                     "must be a non-empty string"
                 )
             if node_id in seen_trusted_ids:
-                raise ValueError(f"trusted_serialized_peers contains duplicate node_id: {node_id}")
+                raise ValueError(
+                    "trusted_serialized_peers contains duplicate "
+                    f"node_id: {node_id}"
+                )
             seen_trusted_ids.add(node_id)
             _validate_host(host, f"trusted_serialized_peers[{index}].host")
             _validate_port(port, f"trusted_serialized_peers[{index}].port")
