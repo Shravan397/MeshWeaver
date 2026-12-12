@@ -19,7 +19,13 @@ with trusted serialized peers through NodeConfig.trusted_serialized_peers:
 
 Each entry is (node_id, host, udp_port). The sender identity must match the
 configured node ID and the observed source endpoint must match the configured
-host. UDP additionally requires an exact source-port match.
+host. UDP additionally requires an exact source-port match. The CLI accepts
+repeatable entries, for example:
+
+    python -m meshweaver --host 127.0.0.1 --port 9000 ^
+      --trusted-serialized-peer node-a,127.0.0.1,9001 ^
+      --trusted-serialized-peer node-b,127.0.0.1,9002
+
 
 For TCP, the observed remote source port is ephemeral and is not the server's
 listening port. TCP authorization therefore checks the observed remote host
