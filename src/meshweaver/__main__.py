@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 
 from .cli.dashboard import run_dashboard
 from .config import NodeConfig
@@ -75,8 +76,9 @@ async def monitor_resource_usage(
     transport: asyncio.DatagramTransport,
     resource_state: dict[str, ResourceSnapshot | None],
     interval: float = 5.0,
+    dht: KademliaDHT | None = None,
 ) -> None:
-    """Send the latest CPU and RAM snapshot to active peers."""
+    """Send the latest CPU and RAM snapshot to active DHT neighbours."""
     while True:
         try:
             snapshot = resource_state["snapshot"]
@@ -97,14 +99,28 @@ async def monitor_resource_usage(
                 )
                 encoded_message = encode_message(message)
 
-                active_peers = peer_registry.get_all_peers(
-                    status=PeerStatus.ACTIVE
-                )
+                target_peers = []
+                if dht is not None:
+                    dht_neighbours = dht.find_closest_peers(node_id)
+                    for candidate in dht_neighbours:
+                        reg_peer = peer_registry.get_peer(candidate.node_id)
+                        if (
+                            reg_peer is not None
+                            and reg_peer.status == PeerStatus.ACTIVE
+                            and reg_peer.node_id != node_id
+                        ):
+                            target_peers.append(reg_peer)
 
-                for peer in active_peers:
-                    if peer.node_id == node_id:
-                        continue
+                if not target_peers:
+                    target_peers = [
+                        peer
+                        for peer in peer_registry.get_all_peers(
+                            status=PeerStatus.ACTIVE
+                        )
+                        if peer.node_id != node_id
+                    ]
 
+                for peer in target_peers:
                     transport.sendto(
                         encoded_message,
                         (peer.host, peer.port),
@@ -170,13 +186,29 @@ async def dht_lookup_loop(
     dht: KademliaDHT,
     node_id: str,
     interval: float,
+    peer_registry: PeerRegistry | None = None,
 ) -> None:
     """Periodically synchronize peers and perform network-level DHT lookups."""
+    first_pass = True
     while True:
+        if first_pass:
+            await asyncio.sleep(min(1.0, interval))
+            first_pass = False
         try:
             dht.sync_from_registry()
             if dht.routing_table.peer_count() > 0:
                 result = await dht.lookup_peers(target_id=node_id)
+                if peer_registry is not None:
+                    for candidate in result.peers:
+                        if candidate.node_id == node_id:
+                            continue
+                        if peer_registry.get_peer(candidate.node_id) is None:
+                            peer_registry.register_peer(
+                                node_id=candidate.node_id,
+                                host=candidate.host,
+                                port=candidate.port,
+                                status=PeerStatus.INACTIVE,
+                            )
                 logging.info(
                     "DHT lookup completed: %d peers, %d queried, "
                     "%d failed, %d newly discovered, %d iterations",
@@ -411,13 +443,43 @@ def handle_message(
             )
             return
 
+        raw_ts = message.payload["timestamp"]
+        parsed_ts = datetime.fromisoformat(
+            raw_ts.replace("Z", "+00:00").replace("z", "+00:00")
+        ).astimezone(timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        age_seconds = (now_utc - parsed_ts).total_seconds()
+        if age_seconds < -5.0 or age_seconds > 15.0:
+            logging.warning(
+                "Ignoring stale/skewed RESOURCE_UPDATE from %s (age=%.2fs)",
+                message.sender_id,
+                age_seconds,
+            )
+            return
+
+        if peer.resource_timestamp is not None:
+            try:
+                existing_ts = datetime.fromisoformat(
+                    peer.resource_timestamp.replace("Z", "+00:00").replace(
+                        "z", "+00:00"
+                    )
+                ).astimezone(timezone.utc)
+                if parsed_ts <= existing_ts:
+                    logging.debug(
+                        "Ignoring out-of-order RESOURCE_UPDATE from %s",
+                        message.sender_id,
+                    )
+                    return
+            except ValueError:
+                pass
+
         peer_registry.update_peer(
             message.sender_id,
             cpu_percent=message.payload["cpu_percent"],
             ram_percent=message.payload["ram_percent"],
             ram_total_mb=message.payload["ram_total_mb"],
             ram_available_mb=message.payload["ram_available_mb"],
-            resource_timestamp=message.payload["timestamp"],
+            resource_timestamp=raw_ts,
             refresh_last_seen=False,
         )
 
@@ -610,6 +672,8 @@ async def run_node(
                         peer_registry,
                         transport,
                         resource_state,
+                        interval=config.heartbeat_interval_seconds,
+                        dht=dht,
                     )
                 ),
                 asyncio.create_task(dispatch_tasks_loop(task_executor)),
@@ -622,6 +686,7 @@ async def run_node(
                     dht,
                     node.node_id,
                     config.heartbeat_interval_seconds,
+                    peer_registry=peer_registry,
                 )
             )
         )

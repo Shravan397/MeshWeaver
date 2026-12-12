@@ -3,6 +3,7 @@
 
 import time
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 from math import isfinite
 from typing import Any
 
@@ -68,6 +69,24 @@ def select_best_peer(
         # Reject future timestamps and peers older than the heartbeat timeout.
         if peer_age < 0 or peer_age > heartbeat_timeout_seconds:
             continue
+
+        resource_ts = peer.get("resource_timestamp")
+        if resource_ts is not None:
+            if not isinstance(resource_ts, str) or not resource_ts.strip():
+                continue
+            try:
+                parsed_res_ts = datetime.fromisoformat(
+                    resource_ts.replace("Z", "+00:00").replace("z", "+00:00")
+                )
+            except ValueError:
+                continue
+            if parsed_res_ts.tzinfo is None or parsed_res_ts.utcoffset() is None:
+                continue
+            res_age = (
+                datetime.now(timezone.utc) - parsed_res_ts.astimezone(timezone.utc)
+            ).total_seconds()
+            if res_age < -5.0 or res_age > heartbeat_timeout_seconds:
+                continue
 
         if isinstance(cpu, bool) or not isinstance(cpu, (int, float)):
             continue
