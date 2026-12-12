@@ -341,6 +341,14 @@ class TaskExecutor:
             payload=result_payload,
         )
 
+    def expects_serialized_result(self, message: Message) -> bool:
+        """Return whether this result belongs to a locally assigned serialized task."""
+        task_id = message.payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            return False
+        task = self.task_queue.get_task(task_id)
+        return task is not None and task.task_type == SERIALIZED_TASK_TYPE
+
     def handle_result_message(self, message: Message) -> bool:
         """Accept results only from the current worker and assignment attempt."""
         if message.type != MessageType.TASK_RESULT:
