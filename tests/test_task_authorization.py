@@ -55,6 +55,12 @@ def test_node_config_validates_trusted_peer_entries():
         NodeConfig(trusted_serialized_peers=[("node-a", "127.0.0.1", True)])
 
 
+def test_non_sequence_allowlist_fails_closed():
+    assert not authorize_serialized_peer(
+        "node-a", ("127.0.0.1", 9001), None, transport="udp"
+    )
+
+
 def test_malformed_allowlist_entry_fails_closed():
     assert not authorize_serialized_peer(
         "node-a",
