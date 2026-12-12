@@ -44,7 +44,20 @@ def authorize_serialized_peer(
     if transport not in {"udp", "tcp"}:
         return False
 
-    for trusted_id, trusted_host, trusted_udp_port in trusted_peers:
+    for entry in trusted_peers:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 3:
+            continue
+        trusted_id, trusted_host, trusted_udp_port = entry
+        if (
+            not isinstance(trusted_id, str)
+            or not trusted_id
+            or not isinstance(trusted_host, str)
+            or not trusted_host
+            or not isinstance(trusted_udp_port, int)
+            or isinstance(trusted_udp_port, bool)
+            or not 1 <= trusted_udp_port <= 65535
+        ):
+            continue
         if sender_id != trusted_id or host != trusted_host:
             continue
         if transport == "tcp":
