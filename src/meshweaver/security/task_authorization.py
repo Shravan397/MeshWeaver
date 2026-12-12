@@ -23,6 +23,9 @@ def authorize_serialized_peer(
     remote host only: a TCP client's source port is ephemeral and cannot be
     compared with the server's listening port.
     """
+    if not isinstance(trusted_peers, (list, tuple)):
+        return False
+
     if (
         not isinstance(sender_id, str)
         or not sender_id
