@@ -342,7 +342,7 @@ class TaskExecutor:
         )
 
     def expects_serialized_result(self, message: Message) -> bool:
-        """Return whether this result belongs to a locally assigned serialized task."""
+        """Return whether this result belongs to a serialized task."""
         task_id = message.payload.get("task_id")
         if not isinstance(task_id, str) or not task_id:
             return False
