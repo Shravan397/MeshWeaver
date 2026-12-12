@@ -24,7 +24,8 @@ from .network.tcp import (
 )
 from .network.udp import start_udp_listener
 from .node import Node
-from .tasks.executor import TaskExecutor
+from .tasks.executor import SERIALIZED_TASK_TYPE, TaskExecutor
+from .security.task_authorization import authorize_serialized_peer
 
 logging.basicConfig(
     level=logging.INFO,
@@ -289,6 +290,7 @@ async def handle_tcp_message(
     task_executor: TaskExecutor,
     tcp_client: MeshWeaverTCPClient,
     udp_transport: asyncio.DatagramTransport,
+    config: NodeConfig | None = None,
 ) -> None:
     """Validate and handle task messages received over TCP."""
     if message.sender_id == node.node_id:
@@ -311,6 +313,34 @@ async def handle_tcp_message(
             message.sender_id,
         )
         return
+
+    if message.type == "TASK_ASSIGN" and message.payload.get("task_type") == SERIALIZED_TASK_TYPE:
+        trusted = authorize_serialized_peer(
+            message.sender_id,
+            remote_address,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="tcp",
+        )
+        if not trusted:
+            logging.warning(
+                "Rejected serialized TASK_ASSIGN from unauthorized TCP peer %s",
+                message.sender_id,
+            )
+            return
+
+    if message.type == "TASK_RESULT" and task_executor.expects_serialized_result(message):
+        trusted = authorize_serialized_peer(
+            message.sender_id,
+            remote_address,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="tcp",
+        )
+        if not trusted:
+            logging.warning(
+                "Rejected serialized TASK_RESULT from unauthorized TCP peer %s",
+                message.sender_id,
+            )
+            return
 
     if message.type == "TASK_ASSIGN":
         logging.info(
@@ -377,11 +407,45 @@ def handle_message(
     peer_registry: PeerRegistry,
     task_executor: TaskExecutor | None = None,
     dht: KademliaDHT | None = None,
+    config: NodeConfig | None = None,
 ) -> None:
     """Handle incoming MeshWeaver messages."""
     if message.sender_id == node.node_id:
         logging.debug("Ignoring message from this node.")
         return
+
+    if (
+        message.type == "TASK_ASSIGN"
+        and message.payload.get("task_type") == SERIALIZED_TASK_TYPE
+    ):
+        if not authorize_serialized_peer(
+            message.sender_id,
+            addr,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="udp",
+        ):
+            logging.warning(
+                "Rejected serialized TASK_ASSIGN from unauthorized UDP peer %s",
+                message.sender_id,
+            )
+            return
+
+    if (
+        message.type == "TASK_RESULT"
+        and task_executor is not None
+        and task_executor.expects_serialized_result(message)
+    ):
+        if not authorize_serialized_peer(
+            message.sender_id,
+            addr,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="udp",
+        ):
+            logging.warning(
+                "Rejected serialized TASK_RESULT from unauthorized UDP peer %s",
+                message.sender_id,
+            )
+            return
 
     if message.type in ("FIND_NODE", "NODES"):
         if dht is not None:
@@ -556,6 +620,7 @@ async def run_node(
                     peer_registry,
                     task_executor,
                     dht,
+                    config,
                 )
                 if heartbeat_manager is not None
                 else None
@@ -593,6 +658,7 @@ async def run_node(
                 task_executor,
                 tcp_client,
                 transport,
+                config,
             ),
         )
         await tcp_server.start()
