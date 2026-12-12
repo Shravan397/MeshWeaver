@@ -24,8 +24,8 @@ from .network.tcp import (
 )
 from .network.udp import start_udp_listener
 from .node import Node
-from .tasks.executor import SERIALIZED_TASK_TYPE, TaskExecutor
 from .security.task_authorization import authorize_serialized_peer
+from .tasks.executor import SERIALIZED_TASK_TYPE, TaskExecutor
 
 logging.basicConfig(
     level=logging.INFO,
@@ -314,7 +314,10 @@ async def handle_tcp_message(
         )
         return
 
-    if message.type == "TASK_ASSIGN" and message.payload.get("task_type") == SERIALIZED_TASK_TYPE:
+    if (
+        message.type == "TASK_ASSIGN"
+        and message.payload.get("task_type") == SERIALIZED_TASK_TYPE
+    ):
         trusted = authorize_serialized_peer(
             message.sender_id,
             remote_address,
@@ -328,7 +331,10 @@ async def handle_tcp_message(
             )
             return
 
-    if message.type == "TASK_RESULT" and task_executor.expects_serialized_result(message):
+    if (
+        message.type == "TASK_RESULT"
+        and task_executor.expects_serialized_result(message)
+    ):
         trusted = authorize_serialized_peer(
             message.sender_id,
             remote_address,
