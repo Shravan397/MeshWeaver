@@ -100,15 +100,28 @@ class NodeConfig:
             raise ValueError("bootstrap_peers must be a list of (host, port) pairs")
 
         if not isinstance(self.trusted_serialized_peers, (list, tuple)):
-            raise ValueError("trusted_serialized_peers must be a list of (node_id, host, UDP port) entries")
+            raise ValueError(
+                "trusted_serialized_peers must be a list of "
+                "(node_id, host, UDP port) entries"
+            )
 
         seen_trusted_ids: set[str] = set()
         for index, peer in enumerate(self.trusted_serialized_peers):
             if not isinstance(peer, (list, tuple)) or len(peer) != 3:
-                raise ValueError(f"trusted_serialized_peers[{index}] must be a (node_id, host, UDP port) entry")
+                raise ValueError(
+                    f"trusted_serialized_peers[{index}] must be a "
+                    "(node_id, host, UDP port) entry"
+                )
             node_id, host, port = peer
-            if not isinstance(node_id, str) or not node_id.strip() or node_id != node_id.strip():
-                raise ValueError(f"trusted_serialized_peers[{index}].node_id must be a non-empty string")
+            if (
+                not isinstance(node_id, str)
+                or not node_id.strip()
+                or node_id != node_id.strip()
+            ):
+                raise ValueError(
+                    f"trusted_serialized_peers[{index}].node_id "
+                    "must be a non-empty string"
+                )
             if node_id in seen_trusted_ids:
                 raise ValueError(f"trusted_serialized_peers contains duplicate node_id: {node_id}")
             seen_trusted_ids.add(node_id)
