@@ -240,6 +240,18 @@ class HeartbeatManager:
             if pending.peer_id not in timed_out_peers:
                 timed_out_peers.append(pending.peer_id)
 
+        for peer in self.peer_registry.get_all_peers(status=PeerStatus.ACTIVE):
+            if peer.node_id == self.node_id:
+                continue
+            if (now - peer.last_seen) > self.timeout:
+                self.peer_registry.update_peer(
+                    peer.node_id,
+                    status=PeerStatus.INACTIVE,
+                    refresh_last_seen=False,
+                )
+                if peer.node_id not in timed_out_peers:
+                    timed_out_peers.append(peer.node_id)
+
         return timed_out_peers
 
     def run_cycle(self) -> None:

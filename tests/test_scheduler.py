@@ -387,3 +387,48 @@ def test_rejects_invalid_last_seen_values():
     ]
 
     assert select_best_peer(peers) is None
+
+
+def test_rejects_stale_resource_timestamp():
+    from datetime import datetime, timedelta, timezone
+
+    stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=25)).isoformat()
+    fresh_ts = datetime.now(timezone.utc).isoformat()
+    peers = with_fresh_last_seen([
+        {
+            "node_id": "stale-metrics-node",
+            "status": "active",
+            "cpu_percent": 5,
+            "resource_timestamp": stale_ts,
+        },
+        {
+            "node_id": "fresh-metrics-node",
+            "status": "active",
+            "cpu_percent": 30,
+            "resource_timestamp": fresh_ts,
+        },
+    ])
+
+    result = select_best_peer(peers, heartbeat_timeout_seconds=15)
+
+    assert result["node_id"] == "fresh-metrics-node"
+
+
+def test_rejects_invalid_resource_timestamp():
+    peers = with_fresh_last_seen([
+        {
+            "node_id": "bad-ts-node",
+            "status": "active",
+            "cpu_percent": 5,
+            "resource_timestamp": "not-a-timestamp",
+        },
+        {
+            "node_id": "valid-node",
+            "status": "active",
+            "cpu_percent": 40,
+        },
+    ])
+
+    result = select_best_peer(peers, heartbeat_timeout_seconds=15)
+
+    assert result["node_id"] == "valid-node"
