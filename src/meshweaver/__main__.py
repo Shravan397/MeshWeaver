@@ -849,6 +849,16 @@ def main() -> None:
         help="Port of the bootstrap peer.",
     )
     parser.add_argument(
+        "--trusted-serialized-peer",
+        action="append",
+        default=[],
+        metavar="NODE_ID,HOST,UDP_PORT",
+        help=(
+            "Allow one peer to submit serialized tasks; repeat for multiple "
+            "peers. Example: node-abc,127.0.0.1,9001"
+        ),
+    )
+    parser.add_argument(
         "--ping",
         action="store_true",
         help="Send an initial PING to the bootstrap peer.",
@@ -867,6 +877,22 @@ def main() -> None:
 
     if args.ping and args.peer_host is None:
         parser.error("--ping requires --peer-host and --peer-port.")
+
+    trusted_serialized_peers: list[tuple[str, str, int]] = []
+    for entry in args.trusted_serialized_peer:
+        parts = entry.split(",", maxsplit=2)
+        if len(parts) != 3:
+            parser.error(
+                "--trusted-serialized-peer must be NODE_ID,HOST,UDP_PORT."
+            )
+        node_id, host, raw_port = parts
+        try:
+            peer_port = int(raw_port)
+        except ValueError:
+            parser.error(
+                "--trusted-serialized-peer UDP_PORT must be an integer."
+            )
+        trusted_serialized_peers.append((node_id, host, peer_port))
 
     initial_task: tuple[str, dict] | None = None
 
@@ -895,6 +921,7 @@ def main() -> None:
                 if args.peer_host is not None and args.peer_port is not None
                 else []
             ),
+            trusted_serialized_peers=trusted_serialized_peers,
         )
     except ValueError as exc:
         parser.error(str(exc))
