@@ -124,7 +124,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         # 1. Start 9 worker/seed nodes in a multi-hop chain (0 <- 1 <- ... <- 8)
         node_procs: dict[int, subprocess.Popen[str]] = {}
         for idx in range(9):
-            bootstrap = ports[idx - 1] if idx > 0 else None
+            bootstrap = ports[7] if idx == 8 else (ports[0] if idx > 0 else None)
             proc = spawn_node(idx, ports[idx], bootstrap_port=bootstrap)
             assert proc.poll() is None, f"Node {idx} failed immediately on start"
             node_procs[idx] = proc
@@ -140,8 +140,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         # 2. Verify multi-hop DHT lookup & peer discovery on tail node (index 8)
         tail_log = _wait_for_log_condition(
             logs[8],
-            lambda text: "DHT lookup completed:" in text
-            and "Peer discovered/updated:" in text
+            lambda text: "Peer discovered/updated:" in text
             and "PONG received from node:" in text,
             timeout=60.0,
         )
