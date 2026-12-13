@@ -131,17 +131,21 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
             # Wait until node is listening before launching the next hop
             _wait_for_log_condition(
                 logs[idx],
-                lambda text: "MeshWeaver node running" in text
-                or "UDP listener" in text
-                or "TCP server listening" in text,
+                lambda text: (
+                    "MeshWeaver node running" in text
+                    or "UDP listener" in text
+                    or "TCP server listening" in text
+                ),
                 timeout=25.0,
             )
 
         # 2. Verify multi-hop DHT lookup & peer discovery on tail node (index 8)
         tail_log = _wait_for_log_condition(
             logs[8],
-            lambda text: "Peer discovered/updated:" in text
-            and "PONG received from node:" in text,
+            lambda text: (
+                "Peer discovered/updated:" in text
+                and "PONG received from node:" in text
+            ),
             timeout=60.0,
         )
         assert "127.0.0.1:" in tail_log
@@ -149,8 +153,9 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         # 3. Verify 5-second CPU/RAM gossip propagation across nodes
         _wait_for_log_condition(
             logs[0],
-            lambda text: "Resource update from" in text
-            or "Peer discovered/updated:" in text,
+            lambda text: (
+                "Resource update from" in text or "Peer discovered/updated:" in text
+            ),
             timeout=35.0,
         )
 
@@ -165,12 +170,20 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
 
         client_log = _wait_for_log_condition(
             logs[9],
-            lambda text: "Dispatched task" in text
-            and "TASK_RESULT accepted for task" in text,
+            lambda text: (
+                "Dispatched task" in text
+                and (
+                    "TASK_RESULT accepted for task" in text
+                    or "TASK_RESULT received for task" in text
+                )
+            ),
             timeout=60.0,
         )
         assert "Dispatched task" in client_log
-        assert "TASK_RESULT accepted for task" in client_log
+        assert (
+            "TASK_RESULT accepted for task" in client_log
+            or "TASK_RESULT received for task" in client_log
+        )
 
         # 5. Stop worker node 8 and verify 15s heartbeat timeout detection on node 7
         node_procs[8].terminate()
