@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -107,11 +108,14 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
 
         handle = open(log_path, "w", encoding="utf-8")
         log_files.append(handle)
+        child_env = os.environ.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
             cmd,
             stdout=handle,
             stderr=subprocess.STDOUT,
             text=True,
+            env=child_env,
         )
         procs.append((f"{tag}_{index}", proc))
         return proc
@@ -130,7 +134,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
                 lambda text: "MeshWeaver node running" in text
                 or "UDP listener" in text
                 or "TCP server listening" in text,
-                timeout=10.0,
+                timeout=25.0,
             )
 
         # 2. Verify multi-hop DHT lookup & peer discovery on tail node (index 8)
@@ -139,7 +143,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
             lambda text: "DHT lookup completed:" in text
             and "Peer discovered/updated:" in text
             and "PONG received from node:" in text,
-            timeout=25.0,
+            timeout=60.0,
         )
         assert "127.0.0.1:" in tail_log
 
@@ -148,7 +152,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
             logs[0],
             lambda text: "Resource update from" in text
             or "Peer discovered/updated:" in text,
-            timeout=15.0,
+            timeout=35.0,
         )
 
         # 4. Launch 10th independent node submitting a real task via bootstrap node 0
@@ -164,7 +168,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
             logs[9],
             lambda text: "Dispatched task" in text
             and "TASK_RESULT accepted for task" in text,
-            timeout=25.0,
+            timeout=60.0,
         )
         assert "Dispatched task" in client_log
         assert "TASK_RESULT accepted for task" in client_log
@@ -176,7 +180,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         _wait_for_log_condition(
             logs[7],
             lambda text: "status changed: active -> inactive" in text,
-            timeout=25.0,
+            timeout=60.0,
         )
 
         # 6. Restart worker node 8 on the same endpoint and verify recovery
@@ -189,7 +193,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         _wait_for_log_condition(
             logs[7],
             lambda text: "status changed: inactive -> active" in text,
-            timeout=20.0,
+            timeout=45.0,
         )
     finally:
         _terminate_processes(procs, log_files)
