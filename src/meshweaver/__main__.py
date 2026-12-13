@@ -101,7 +101,7 @@ async def monitor_resource_usage(
 
                 target_peers = []
                 if dht is not None:
-                    dht_neighbours = dht.find_closest_nodes(node_id)
+                    dht_neighbours = dht.routing_table.find_closest_nodes(node_id)
                     for candidate in dht_neighbours:
                         reg_peer = peer_registry.get_peer(candidate.node_id)
                         if (

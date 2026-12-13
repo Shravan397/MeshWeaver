@@ -81,6 +81,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         bootstrap_port: int | None = None,
         submit_task: str | None = None,
         tag: str = "node",
+        node_id: str | None = None,
     ) -> subprocess.Popen[str]:
         log_path = tmp_path / f"{tag}_{index}_{port}.log"
         logs[index] = log_path
@@ -93,6 +94,8 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
             "--port",
             str(port),
         ]
+        if node_id is not None:
+            cmd.extend(["--node-id", node_id])
         if bootstrap_port is not None:
             cmd.extend(
                 [
@@ -125,7 +128,7 @@ def test_ten_independent_nodes_discovery_gossip_scheduling_and_recovery(
         node_procs: dict[int, subprocess.Popen[str]] = {}
         for idx in range(9):
             bootstrap = ports[7] if idx == 8 else (ports[0] if idx > 0 else None)
-            proc = spawn_node(idx, ports[idx], bootstrap_port=bootstrap)
+            proc = spawn_node(idx, ports[idx], bootstrap_port=bootstrap, node_id=f"node-{idx}")
             assert proc.poll() is None, f"Node {idx} failed immediately on start"
             node_procs[idx] = proc
             # Wait until node is listening before launching the next hop
