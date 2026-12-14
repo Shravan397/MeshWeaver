@@ -15,7 +15,9 @@ TCP carries `TASK_ASSIGN` and `TASK_RESULT` messages. TCP ingress checks the cla
 
 The default TCP listen port is `0`, allowing the operating system to assign an available port. The runtime advertises the active TCP port through peer heartbeat information.
 
-TLS, cryptographic peer authentication and secure execution isolation are not fully implemented. Do not expose the prototype to untrusted networks.
+Serialized task traffic can use HMAC-SHA256, replay protection and explicit
+authorization. Optional TCP mutual TLS is available. Normal UDP control traffic
+is not HMAC-authenticated and cloudpickle deserialization is not sandboxed.
 
 ## 2. Requirements
 

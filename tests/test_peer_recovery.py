@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from meshweaver.__main__ import handle_message, probe_bootstrap_peers_loop
+from meshweaver.__main__ import (
+    dht_lookup_loop,
+    dispatch_tasks_loop,
+    handle_message,
+    monitor_resource_usage,
+    probe_bootstrap_peers_loop,
+)
+from meshweaver.monitoring import ResourceSnapshot
 from meshweaver.network.discovery import PeerDiscovery
 from meshweaver.network.heartbeat import HeartbeatManager
-from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
+from meshweaver.network.peer_registry import PeerRecord, PeerRegistry, PeerStatus
 from meshweaver.network.protocol import (
     Message,
     MessageType,
@@ -20,6 +29,8 @@ from meshweaver.network.protocol import (
 )
 from meshweaver.network.udp import MeshWeaverUDPProtocol, start_udp_listener
 from meshweaver.node import Node
+from meshweaver.tasks.executor import TaskExecutor
+from meshweaver.tasks.task import TaskStatus
 
 
 class FakeTransport:
@@ -36,6 +47,18 @@ class FakeTransport:
         return len(data)
 
 
+class CaptureDatagramTransport:
+    """Capture resource datagrams sent by the gossip loop."""
+
+    def __init__(self) -> None:
+        self.sent_packets: list[tuple[bytes, tuple[str, int]]] = []
+        self.sent_event = asyncio.Event()
+
+    def sendto(self, data: bytes, address: tuple[str, int]) -> None:
+        self.sent_packets.append((data, address))
+        self.sent_event.set()
+
+
 class FakeClock:
     """Deterministic clock for testing heartbeat timing."""
 
@@ -47,6 +70,26 @@ class FakeClock:
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
+
+
+class FakeLookupDHT:
+    def __init__(self, peer: PeerRecord) -> None:
+        self.peer = peer
+        self.lookup_started = asyncio.Event()
+        self.routing_table = SimpleNamespace(peer_count=lambda: 1)
+
+    def sync_from_registry(self) -> None:
+        pass
+
+    async def lookup_peers(self, target_id: str) -> SimpleNamespace:
+        self.lookup_started.set()
+        return SimpleNamespace(
+            peers=[self.peer],
+            queried_peer_ids=[self.peer.node_id],
+            failed_peer_ids=[],
+            discovered_count=0,
+            iterations=1,
+        )
 
 
 def test_heartbeat_send_failure_cleans_up_pending_requests() -> None:
@@ -300,6 +343,129 @@ def test_bootstrap_peer_recovery_when_unavailable_at_startup() -> None:
                 worker_transport.close()
             sub_transport.close()
             await asyncio.sleep(0)
+
+    asyncio.run(run_test())
+
+
+def test_initial_task_dispatch_waits_for_fresh_dht_peer_resources() -> None:
+    async def run_test() -> None:
+        peer = PeerRecord(
+            node_id="node-worker",
+            host="127.0.0.1",
+            port=9001,
+            status=PeerStatus.INACTIVE,
+        )
+        registry = PeerRegistry()
+        registry.register_peer(
+            node_id=peer.node_id,
+            host=peer.host,
+            port=peer.port,
+            status=PeerStatus.INACTIVE,
+        )
+        transport = FakeTransport()
+        executor = TaskExecutor(
+            node_id="node-origin",
+            transport=transport,
+            peer_registry=registry,
+        )
+        task = await executor.submit_task("sum", {"numbers": [1, 2]})
+        dht = FakeLookupDHT(peer)
+        startup_ready = asyncio.Event()
+        dispatch = asyncio.create_task(
+            dispatch_tasks_loop(
+                executor,
+                interval=0.01,
+                startup_ready=startup_ready,
+            )
+        )
+        lookup = asyncio.create_task(
+            dht_lookup_loop(
+                dht,  # type: ignore[arg-type]
+                "node-origin",
+                interval=0.01,
+                peer_registry=registry,
+                startup_ready=startup_ready,
+                startup_timeout=1.0,
+            )
+        )
+
+        try:
+            await asyncio.wait_for(dht.lookup_started.wait(), timeout=0.5)
+            await asyncio.sleep(0.05)
+            assert not startup_ready.is_set()
+            assert task.status == TaskStatus.PENDING
+            assert not transport.sent_packets
+
+            registry.update_peer(
+                peer.node_id,
+                status=PeerStatus.ACTIVE,
+                cpu_percent=12.0,
+                ram_percent=25.0,
+                ram_total_mb=4096.0,
+                ram_available_mb=3072.0,
+                resource_timestamp=datetime.now(timezone.utc).isoformat(),
+            )
+
+            await asyncio.wait_for(startup_ready.wait(), timeout=0.5)
+            deadline = asyncio.get_running_loop().time() + 0.5
+            while task.status == TaskStatus.PENDING:
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise AssertionError("task did not dispatch after peer convergence")
+                await asyncio.sleep(0.01)
+
+            assert task.status == TaskStatus.RUNNING
+            assert len(transport.sent_packets) == 1
+            assignment = decode_message(transport.sent_packets[0][0])
+            assert assignment.type == MessageType.TASK_ASSIGN
+            assert assignment.payload["task_id"] == task.task_id
+        finally:
+            dispatch.cancel()
+            lookup.cancel()
+            await asyncio.gather(dispatch, lookup, return_exceptions=True)
+
+    asyncio.run(run_test())
+
+
+def test_resource_gossip_reaches_active_peers_outside_dht_neighbour_set() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        peer_a = registry.register_peer(
+            "peer-a", "127.0.0.1", 9001, status=PeerStatus.ACTIVE
+        )
+        registry.register_peer("peer-b", "127.0.0.1", 9002, status=PeerStatus.ACTIVE)
+        transport = CaptureDatagramTransport()
+        snapshot = ResourceSnapshot(
+            cpu_percent=10.0,
+            ram_percent=20.0,
+            ram_total_mb=4096.0,
+            ram_available_mb=3276.8,
+            timestamp="2026-11-21T12:00:00+00:00",
+        )
+
+        class PartialDHT:
+            def get_closest_local_peers(self, target_id):
+                assert target_id == "origin"
+                return [peer_a]
+
+        gossip = asyncio.create_task(
+            monitor_resource_usage(
+                "origin",
+                registry,
+                transport,
+                {"snapshot": snapshot},
+                interval=1.0,
+                dht=PartialDHT(),
+            )
+        )
+        try:
+            await asyncio.wait_for(transport.sent_event.wait(), timeout=1.0)
+        finally:
+            gossip.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await gossip
+
+        destinations = {address[1] for _, address in transport.sent_packets}
+        assert destinations == {9001, 9002}
 
     asyncio.run(run_test())
 

@@ -102,10 +102,7 @@ def test_concurrent_retrievals(registry: PeerRegistry) -> None:
             assert record.cpu_percent == float(target_idx)
 
     with ThreadPoolExecutor(max_workers=num_threads) as executor:
-        futures = [
-            executor.submit(read_worker)
-            for _ in range(num_threads)
-        ]
+        futures = [executor.submit(read_worker) for _ in range(num_threads)]
         for future in as_completed(futures):
             future.result()
 
@@ -129,11 +126,7 @@ def test_concurrent_updates_same_peer(registry: PeerRegistry) -> None:
 
         for step in range(updates_per_thread):
             cpu_value = float((worker_id * 100 + step) % 100)
-            status = (
-                PeerStatus.ACTIVE
-                if step % 2 == 0
-                else PeerStatus.INACTIVE
-            )
+            status = PeerStatus.ACTIVE if step % 2 == 0 else PeerStatus.INACTIVE
 
             updated = registry.update_peer(
                 target_id,
@@ -203,9 +196,7 @@ def test_concurrent_reads_during_updates(registry: PeerRegistry) -> None:
             errors.append(exc)
 
     with ThreadPoolExecutor(max_workers=12) as executor:
-        futures = [
-            executor.submit(writer) for _ in range(4)
-        ] + [
+        futures = [executor.submit(writer) for _ in range(4)] + [
             executor.submit(reader) for _ in range(8)
         ]
 
@@ -308,8 +299,7 @@ def test_registry_consistency_under_mixed_workload(
 
     with ThreadPoolExecutor(max_workers=num_workers) as executor:
         futures = [
-            executor.submit(mixed_worker, worker_id)
-            for worker_id in range(num_workers)
+            executor.submit(mixed_worker, worker_id) for worker_id in range(num_workers)
         ]
         for future in as_completed(futures):
             future.result()
@@ -324,8 +314,7 @@ def test_registry_consistency_under_mixed_workload(
     remaining_ids = {peer.node_id for peer in remaining_peers}
 
     expected_persistent = {
-        f"persistent-{worker_id}"
-        for worker_id in range(num_workers)
+        f"persistent-{worker_id}" for worker_id in range(num_workers)
     }
 
     assert remaining_ids == expected_persistent

@@ -1,4 +1,3 @@
-
 """Thread-safe registry for MeshWeaver network peers."""
 
 from __future__ import annotations
@@ -33,6 +32,7 @@ class PeerRecord:
     ram_available_mb: float | None = None
     resource_timestamp: str | None = None
     tcp_port: int | None = None
+    active_tasks: int = 0
 
     def __post_init__(self) -> None:
         if isinstance(self.status, str) and not isinstance(self.status, PeerStatus):
@@ -62,6 +62,7 @@ class PeerRecord:
             ram_available_mb=data.get("ram_available_mb"),
             resource_timestamp=data.get("resource_timestamp"),
             tcp_port=data.get("tcp_port"),
+            active_tasks=data.get("active_tasks", 0),
         )
 
 
@@ -138,8 +139,7 @@ class PeerRegistry:
             raise ValueError("ram_available_mb cannot exceed ram_total_mb")
 
         if resource_timestamp is not None and (
-            not isinstance(resource_timestamp, str)
-            or not resource_timestamp.strip()
+            not isinstance(resource_timestamp, str) or not resource_timestamp.strip()
         ):
             raise ValueError("resource_timestamp must be a non-empty string")
 
@@ -156,6 +156,7 @@ class PeerRegistry:
         ram_available_mb: float | None = None,
         resource_timestamp: str | None = None,
         tcp_port: int | None = None,
+        active_tasks: int = 0,
     ) -> None:
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id must be a non-empty string")
@@ -176,6 +177,13 @@ class PeerRegistry:
             or not 1 <= tcp_port <= 65535
         ):
             raise ValueError("tcp_port must be between 1 and 65535")
+
+        if (
+            isinstance(active_tasks, bool)
+            or not isinstance(active_tasks, int)
+            or active_tasks < 0
+        ):
+            raise ValueError("active_tasks must be a non-negative integer")
 
         cls._validate_resource_metrics(
             cpu_percent,
@@ -228,6 +236,7 @@ class PeerRegistry:
         ram_available_mb: float | None = None,
         resource_timestamp: str | None = None,
         tcp_port: int | None = None,
+        active_tasks: int = 0,
     ) -> PeerRecord:
         """Register a peer, replacing any existing record with the same ID."""
         self._validate_peer(
@@ -241,6 +250,7 @@ class PeerRegistry:
             ram_available_mb,
             resource_timestamp,
             tcp_port,
+            active_tasks,
         )
 
         try:
@@ -260,6 +270,7 @@ class PeerRegistry:
             ram_available_mb=ram_available_mb,
             resource_timestamp=resource_timestamp,
             tcp_port=tcp_port,
+            active_tasks=active_tasks,
         )
 
         with self._lock:
@@ -319,6 +330,7 @@ class PeerRegistry:
         ram_available_mb: float | None = None,
         resource_timestamp: str | None = None,
         tcp_port: int | None = None,
+        active_tasks: int | None = None,
     ) -> PeerRecord | None:
         """Update an existing peer and return a detached copy."""
         with self._lock:
@@ -348,6 +360,9 @@ class PeerRegistry:
             )
 
             new_tcp_port = current.tcp_port if tcp_port is None else tcp_port
+            new_active_tasks = (
+                current.active_tasks if active_tasks is None else active_tasks
+            )
 
             new_last_seen = (
                 float(last_seen)
@@ -366,6 +381,7 @@ class PeerRegistry:
                 new_ram_available,
                 new_resource_timestamp,
                 new_tcp_port,
+                new_active_tasks,
             )
 
             try:
@@ -385,6 +401,7 @@ class PeerRegistry:
                 ram_available_mb=new_ram_available,
                 resource_timestamp=new_resource_timestamp,
                 tcp_port=new_tcp_port,
+                active_tasks=new_active_tasks,
             )
 
             self._peers[node_id] = updated

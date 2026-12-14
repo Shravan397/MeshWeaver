@@ -1,0 +1,3682 @@
+===== CONFIG =====
+
+"""Configuration and validation for MeshWeaver nodes."""
+
+from __future__ import annotations
+
+import ipaddress
+import math
+import re
+from dataclasses import dataclass, field
+
+
+def _validate_host(host: str, field_name: str) -> None:
+    """Validate an IP address or hostname without performing DNS lookup."""
+    if not isinstance(host, str) or not host or host != host.strip():
+        raise ValueError(f"{field_name} must be a non-empty valid host")
+
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+
+    if len(host) > 253:
+        raise ValueError(f"{field_name} must be a valid IP address or hostname")
+
+    hostname = host[:-1] if host.endswith(".") else host
+    labels = hostname.split(".")
+
+    valid_label = re.compile(
+        r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+    )
+
+    if not hostname or any(
+        not valid_label.fullmatch(label) for label in labels
+    ):
+        raise ValueError(
+            f"{field_name} must be a valid IP address or hostname"
+        )
+
+
+def _validate_port(port: int, field_name: str) -> None:
+    """Validate a TCP/UDP port number."""
+    if (
+        not isinstance(port, int)
+        or isinstance(port, bool)
+        or not 1 <= port <= 65535
+    ):
+        raise ValueError(
+            f"{field_name} must be an integer between 1 and 65535"
+        )
+
+
+def _validate_positive_number(value: float, field_name: str) -> None:
+    """Validate a positive, finite numeric setting."""
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            f"{field_name} must be a positive finite number"
+        )
+
+
+@dataclass
+class NodeConfig:
+    """Runtime configuration for a MeshWeaver node.
+
+    Bootstrap peers are represented as (host, port) pairs.
+
+    Trusted serialized peers are represented as
+    (node_id, host, UDP port) triples.
+    """
+
+    listen_host: str = "127.0.0.1"
+    listen_port: int = 9000
+    tcp_listen_port: int = 0
+    heartbeat_interval_seconds: float = 5.0
+    heartbeat_timeout_seconds: float = 15.0
+
+    bootstrap_peers: list[tuple[str, int]] = field(
+        default_factory=list
+    )
+
+    # Explicit allowlist for remote serialized task execution.
+    # Entries are (node_id, host, UDP port).
+    # An empty list disables remote serialized task ingress.
+    trusted_serialized_peers: list[tuple[str, str, int]] = field(
+        default_factory=list
+    )
+
+    # Mutual TLS configuration.
+    # All three paths must be provided together.
+    tls_certfile: str | None = None
+    tls_keyfile: str | None = None
+    tls_ca_file: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate all configuration values after initialization."""
+        _validate_host(self.listen_host, "listen_host")
+        _validate_port(self.listen_port, "listen_port")
+
+        if (
+            not isinstance(self.tcp_listen_port, int)
+            or isinstance(self.tcp_listen_port, bool)
+            or not 0 <= self.tcp_listen_port <= 65535
+        ):
+            raise ValueError(
+                "tcp_listen_port must be an integer between 0 and 65535"
+            )
+
+        _validate_positive_number(
+            self.heartbeat_interval_seconds,
+            "heartbeat_interval_seconds",
+        )
+        _validate_positive_number(
+            self.heartbeat_timeout_seconds,
+            "heartbeat_timeout_seconds",
+        )
+
+        if not isinstance(self.bootstrap_peers, (list, tuple)):
+            raise ValueError(
+                "bootstrap_peers must be a list of (host, port) pairs"
+            )
+
+        for index, peer in enumerate(self.bootstrap_peers):
+            if not isinstance(peer, (list, tuple)) or len(peer) != 2:
+                raise ValueError(
+                    f"bootstrap_peers[{index}] must be a (host, port) pair"
+                )
+
+            host, port = peer
+            _validate_host(host, f"bootstrap_peers[{index}].host")
+            _validate_port(port, f"bootstrap_peers[{index}].port")
+
+        # Validate the explicit serialized-task peer allowlist.
+        if not isinstance(self.trusted_serialized_peers, list):
+            raise ValueError(
+                "trusted_serialized_peers must be a list"
+            )
+
+        trusted_ids: set[str] = set()
+
+        for index, entry in enumerate(self.trusted_serialized_peers):
+            if not isinstance(entry, (tuple, list)) or len(entry) != 3:
+                raise ValueError(
+                    "Each trusted_serialized_peers entry must contain "
+                    "(node_id, host, udp_port)"
+                )
+
+            node_id, host, udp_port = entry
+
+            if (
+                not isinstance(node_id, str)
+                or not node_id
+                or node_id != node_id.strip()
+            ):
+                raise ValueError(
+                    "trusted_serialized_peers node IDs must be "
+                    "non-empty strings without surrounding whitespace"
+                )
+
+            if node_id in trusted_ids:
+                raise ValueError(
+                    "trusted_serialized_peers must not contain duplicate "
+                    "node IDs"
+                )
+
+            _validate_host(
+                host,
+                f"trusted_serialized_peers[{index}].host",
+            )
+
+            if (
+                not isinstance(udp_port, int)
+                or isinstance(udp_port, bool)
+                or not 1 <= udp_port <= 65535
+            ):
+                raise ValueError(
+                    "trusted_serialized_peers UDP ports must be "
+                    "integers between 1 and 65535"
+                )
+
+            trusted_ids.add(node_id)
+
+        self.trusted_serialized_peers = [
+            (node_id, host, udp_port)
+            for node_id, host, udp_port in self.trusted_serialized_peers
+        ]
+
+        # TLS paths must either all be configured or all be omitted.
+        tls_paths = (
+            self.tls_certfile,
+            self.tls_keyfile,
+            self.tls_ca_file,
+        )
+
+        if any(path is not None for path in tls_paths):
+            if not all(
+                isinstance(path, str) and path.strip()
+                for path in tls_paths
+            ):
+                raise ValueError(
+                    "tls_certfile, tls_keyfile, and tls_ca_file "
+                    "must all be provided together"
+                )
+===== PROTOCOL =====
+from __future__ import annotations
+
+import json
+import math
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+PROTOCOL_VERSION = 1
+MAX_PACKET_SIZE = 65507
+MAX_NODE_ID_INT = (1 << 160) - 1
+
+
+class MessageType(str, Enum):
+    """Supported MeshWeaver message types."""
+
+    PING = "PING"
+    PONG = "PONG"
+    TASK_ASSIGN = "TASK_ASSIGN"
+    TASK_RESULT = "TASK_RESULT"
+    ERROR = "ERROR"
+    RESOURCE_UPDATE = "RESOURCE_UPDATE"
+    FIND_NODE = "FIND_NODE"
+    NODES = "NODES"
+
+
+class ErrorCode(str, Enum):
+    """Stable error codes for protocol validation failures."""
+
+    INVALID_ENCODING = "INVALID_ENCODING"
+    INVALID_JSON = "INVALID_JSON"
+    PACKET_TOO_LARGE = "PACKET_TOO_LARGE"
+    MISSING_FIELD = "MISSING_FIELD"
+    INVALID_FIELD_TYPE = "INVALID_FIELD_TYPE"
+    UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION"
+    UNKNOWN_MESSAGE_TYPE = "UNKNOWN_MESSAGE_TYPE"
+    INVALID_PAYLOAD = "INVALID_PAYLOAD"
+
+
+class ProtocolValidationError(ValueError):
+    """Raised when a network message is invalid."""
+
+    def __init__(
+        self,
+        code: ErrorCode | str,
+        reason: str | None = None,
+        ref_id: str | None = None,
+    ) -> None:
+        if reason is None:
+            reason = str(code)
+            code = ErrorCode.INVALID_PAYLOAD
+
+        self.code = code.value if isinstance(code, ErrorCode) else str(code)
+        self.reason = reason
+        self.ref_id = ref_id
+
+        super().__init__(f"[{self.code}] {self.reason}")
+
+
+SUPPORTED_MESSAGE_TYPES = {item.value for item in MessageType}
+
+
+@dataclass
+class Message:
+    """Represents one MeshWeaver network message."""
+
+    type: MessageType | str
+    sender_id: str
+    payload: dict[str, Any] = field(default_factory=dict)
+    message_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    timestamp: float = field(default_factory=time.time)
+    version: int = PROTOCOL_VERSION
+
+    def __post_init__(self) -> None:
+        if isinstance(self.type, str) and not isinstance(self.type, MessageType):
+            try:
+                self.type = MessageType(self.type)
+            except ValueError as exc:
+                raise ProtocolValidationError(
+                    ErrorCode.UNKNOWN_MESSAGE_TYPE,
+                    f"Unsupported message type: {self.type!r}",
+                    (self.message_id if isinstance(self.message_id, str) else None),
+                ) from exc
+
+        validate_message(self)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert the message into a JSON-compatible dictionary."""
+        return {
+            "version": self.version,
+            "type": (
+                self.type.value if isinstance(self.type, MessageType) else self.type
+            ),
+            "message_id": self.message_id,
+            "sender_id": self.sender_id,
+            "timestamp": self.timestamp,
+            "payload": self.payload,
+        }
+
+
+def _validate_dht_node_id(value: Any, field_name: str) -> None:
+    """Validate a DHT node ID (non-empty str or 160-bit non-negative int)."""
+    if isinstance(value, bool) or value is None:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"{field_name} must be a non-empty string or 160-bit integer",
+        )
+    if isinstance(value, int):
+        if not 0 <= value <= MAX_NODE_ID_INT:
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"{field_name} integer must be between 0 and {MAX_NODE_ID_INT}",
+            )
+        return
+    if isinstance(value, str):
+        if not value.strip():
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"{field_name} must be a non-empty string",
+            )
+        return
+    raise ProtocolValidationError(
+        ErrorCode.INVALID_PAYLOAD,
+        f"{field_name} must be a string or integer",
+    )
+
+
+def _validate_find_node_payload(payload: dict[str, Any]) -> None:
+    """Validate payload fields for a DHT FIND_NODE request."""
+    required_fields = {"target_id", "sender_id", "request_id"}
+    missing_fields = required_fields - payload.keys()
+    if missing_fields:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"FIND_NODE is missing fields: {', '.join(sorted(missing_fields))}",
+        )
+
+    _validate_dht_node_id(payload["target_id"], "target_id")
+    _validate_dht_node_id(payload["sender_id"], "sender_id")
+
+    request_id = payload["request_id"]
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "request_id must be a non-empty string",
+        )
+
+
+def _validate_nodes_payload(payload: dict[str, Any]) -> None:
+    """Validate payload fields for a DHT NODES response."""
+    required_fields = {"request_id", "nodes"}
+    missing_fields = required_fields - payload.keys()
+    if missing_fields:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"NODES is missing fields: {', '.join(sorted(missing_fields))}",
+        )
+
+    request_id = payload["request_id"]
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "request_id must be a non-empty string",
+        )
+
+    nodes = payload["nodes"]
+    if not isinstance(nodes, list):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "nodes must be a list",
+        )
+
+    for index, entry in enumerate(nodes):
+        if not isinstance(entry, dict):
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"nodes[{index}] must be a dictionary",
+            )
+        missing_peer_fields = {"node_id", "host", "port"} - entry.keys()
+        if missing_peer_fields:
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                (
+                    f"nodes[{index}] is missing fields: "
+                    f"{', '.join(sorted(missing_peer_fields))}"
+                ),
+            )
+        _validate_dht_node_id(entry["node_id"], f"nodes[{index}].node_id")
+
+        host = entry["host"]
+        if not isinstance(host, str) or not host.strip():
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"nodes[{index}].host must be a non-empty string",
+            )
+
+        port = entry["port"]
+        if (
+            isinstance(port, bool)
+            or not isinstance(port, int)
+            or not 1 <= port <= 65535
+        ):
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"nodes[{index}].port must be an integer between 1 and 65535",
+            )
+
+
+def _validate_resource_update_payload(payload: dict[str, Any]) -> None:
+    """Validate CPU and RAM metrics received in a resource update."""
+
+    required_fields = {
+        "cpu_percent",
+        "ram_percent",
+        "ram_total_mb",
+        "ram_available_mb",
+        "timestamp",
+    }
+
+    missing_fields = required_fields - payload.keys()
+
+    if missing_fields:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"RESOURCE_UPDATE is missing fields: {', '.join(sorted(missing_fields))}",
+        )
+
+    numeric_fields = (
+        "cpu_percent",
+        "ram_percent",
+        "ram_total_mb",
+        "ram_available_mb",
+    )
+
+    for field_name in numeric_fields:
+        value = payload[field_name]
+
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+        ):
+            raise ProtocolValidationError(
+                ErrorCode.INVALID_PAYLOAD,
+                f"{field_name} must be a finite number",
+            )
+
+    cpu_percent = payload["cpu_percent"]
+    ram_percent = payload["ram_percent"]
+    ram_total_mb = payload["ram_total_mb"]
+    ram_available_mb = payload["ram_available_mb"]
+
+    if not 0 <= cpu_percent <= 100:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "cpu_percent must be between 0 and 100",
+        )
+
+    if not 0 <= ram_percent <= 100:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "ram_percent must be between 0 and 100",
+        )
+
+    if ram_total_mb <= 0:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "ram_total_mb must be greater than zero",
+        )
+
+    if not 0 <= ram_available_mb <= ram_total_mb:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "ram_available_mb must be between zero and ram_total_mb",
+        )
+
+    timestamp = payload["timestamp"]
+
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "timestamp must be a non-empty ISO 8601 string",
+        )
+
+    try:
+        parsed_timestamp = datetime.fromisoformat(timestamp.replace("z", "+00:00"))
+    except ValueError as exc:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "timestamp must be a valid ISO 8601 timestamp",
+        ) from exc
+
+    if parsed_timestamp.tzinfo is None or parsed_timestamp.utcoffset() is None:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "timestamp must include a timezone",
+        )
+
+
+def validate_message(message: Message) -> None:
+    """Validate the structure and values of a MeshWeaver message."""
+
+    if not isinstance(message.version, int) or isinstance(message.version, bool):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "version must be an integer",
+        )
+
+    if message.version != PROTOCOL_VERSION:
+        raise ProtocolValidationError(
+            ErrorCode.UNSUPPORTED_VERSION,
+            f"Unsupported protocol version: {message.version}",
+            message.message_id,
+        )
+
+    message_type = (
+        message.type.value if isinstance(message.type, MessageType) else message.type
+    )
+
+    if not isinstance(message_type, str) or message_type not in SUPPORTED_MESSAGE_TYPES:
+        raise ProtocolValidationError(
+            ErrorCode.UNKNOWN_MESSAGE_TYPE,
+            f"Unsupported message type: {message_type!r}",
+        )
+
+    if not isinstance(message.sender_id, str) or not message.sender_id.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "sender_id must be a non-empty string",
+        )
+
+    if not isinstance(message.message_id, str) or not message.message_id.strip():
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "message_id must be a non-empty string",
+        )
+
+    if (
+        not isinstance(message.timestamp, (int, float))
+        or isinstance(message.timestamp, bool)
+        or not math.isfinite(message.timestamp)
+    ):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "timestamp must be a finite number",
+        )
+
+    if not isinstance(message.payload, dict):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "payload must be a dictionary",
+        )
+
+    if message_type == MessageType.RESOURCE_UPDATE.value:
+        _validate_resource_update_payload(message.payload)
+    elif message_type == MessageType.FIND_NODE.value:
+        _validate_find_node_payload(message.payload)
+    elif message_type == MessageType.NODES.value:
+        _validate_nodes_payload(message.payload)
+
+
+def create_find_node_message(
+    sender_id: str,
+    target_id: str | int,
+    request_id: str | None = None,
+) -> Message:
+    """Build a validated DHT FIND_NODE request message."""
+    req_id = request_id if request_id is not None else str(uuid.uuid4())
+    return Message(
+        type=MessageType.FIND_NODE,
+        sender_id=sender_id,
+        message_id=req_id,
+        payload={
+            "target_id": target_id,
+            "sender_id": sender_id,
+            "request_id": req_id,
+        },
+    )
+
+
+def create_nodes_message(
+    sender_id: str,
+    request_id: str,
+    nodes: list[dict[str, Any]],
+) -> Message:
+    """Build a validated DHT NODES response message."""
+    return Message(
+        type=MessageType.NODES,
+        sender_id=sender_id,
+        payload={
+            "request_id": request_id,
+            "nodes": nodes,
+        },
+    )
+
+
+def encode_message(message: Message) -> bytes:
+    """Validate a message and encode it as UTF-8 JSON bytes."""
+
+    validate_message(message)
+
+    try:
+        encoded = json.dumps(
+            message.to_dict(),
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+
+    except (TypeError, ValueError) as exc:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            f"Could not encode message: {exc}",
+        ) from exc
+
+    if len(encoded) > MAX_PACKET_SIZE:
+        raise ProtocolValidationError(
+            ErrorCode.PACKET_TOO_LARGE,
+            "Message exceeds maximum UDP packet size",
+        )
+
+    return encoded
+
+
+def decode_message(data: bytes) -> Message:
+    """Decode UTF-8 JSON bytes and validate the resulting message."""
+
+    if not isinstance(data, bytes):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_ENCODING,
+            "Incoming data must be bytes",
+        )
+
+    if len(data) > MAX_PACKET_SIZE:
+        raise ProtocolValidationError(
+            ErrorCode.PACKET_TOO_LARGE,
+            "Incoming packet is too large",
+        )
+
+    try:
+        decoded = data.decode("utf-8")
+
+    except UnicodeDecodeError as exc:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_ENCODING,
+            "Message is not valid UTF-8",
+        ) from exc
+
+    try:
+        content = json.loads(decoded)
+
+    except json.JSONDecodeError as exc:
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_JSON,
+            "Message is not valid JSON",
+        ) from exc
+
+    if not isinstance(content, dict):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_JSON,
+            "Message must be a JSON object",
+        )
+
+    required_fields = {
+        "version",
+        "type",
+        "message_id",
+        "sender_id",
+        "timestamp",
+        "payload",
+    }
+
+    missing_fields = required_fields - content.keys()
+
+    if missing_fields:
+        raise ProtocolValidationError(
+            ErrorCode.MISSING_FIELD,
+            f"Missing fields: {', '.join(sorted(missing_fields))}",
+        )
+
+    if not isinstance(content["type"], str):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "type must be a string",
+        )
+
+    return Message(
+        version=content["version"],
+        type=content["type"],
+        message_id=content["message_id"],
+        sender_id=content["sender_id"],
+        timestamp=content["timestamp"],
+        payload=content["payload"],
+    )
+===== TCP =====
+
+"""Async TCP transport for MeshWeaver with optional mutual TLS."""
+
+import asyncio
+import inspect
+import logging
+import ssl
+import struct
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from meshweaver.network.protocol import (
+    MAX_PACKET_SIZE,
+    Message,
+    decode_message,
+    encode_message,
+)
+
+logger = logging.getLogger(__name__)
+
+HEADER_SIZE = 4
+DEFAULT_WRITE_TIMEOUT = 10.0
+
+TCPMessageHandler = Callable[
+    [Message, "MeshWeaverTCPConnection"],
+    Awaitable[None] | None,
+]
+
+
+def build_server_ssl_context(
+    certfile: str,
+    keyfile: str,
+    ca_file: str,
+) -> ssl.SSLContext:
+    """Build a TLS server context requiring a trusted client certificate."""
+    context = ssl.create_default_context(
+        ssl.Purpose.CLIENT_AUTH,
+        cafile=ca_file,
+    )
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+    return context
+
+
+def build_client_ssl_context(
+    certfile: str,
+    keyfile: str,
+    ca_file: str,
+) -> ssl.SSLContext:
+    """Build a TLS client context that verifies the server certificate."""
+    context = ssl.create_default_context(
+        ssl.Purpose.SERVER_AUTH,
+        cafile=ca_file,
+    )
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+    return context
+
+
+class MeshWeaverTCPConnection:
+    """One framed TCP connection to a remote MeshWeaver node."""
+
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        max_frame_size: int = MAX_PACKET_SIZE,
+        write_timeout: float = DEFAULT_WRITE_TIMEOUT,
+        read_timeout: float | None = None,
+    ) -> None:
+        self.reader = reader
+        self.writer = writer
+        self.max_frame_size = max_frame_size
+        self.write_timeout = write_timeout
+        self.read_timeout = read_timeout
+        self._write_lock = asyncio.Lock()
+
+    @property
+    def peer_address(self) -> tuple[str, int] | None:
+        """Return the remote peer's IP address and port."""
+        address = self.writer.get_extra_info("peername")
+        if isinstance(address, tuple) and len(address) >= 2:
+            return str(address[0]), int(address[1])
+        return None
+
+    async def receive_message(self) -> Message:
+        """Read and decode one length-prefixed message."""
+        header = await self._read_exactly(HEADER_SIZE)
+        frame_size = struct.unpack("!I", header)[0]
+
+        if frame_size == 0 or frame_size > self.max_frame_size:
+            raise ValueError(f"Invalid TCP frame size: {frame_size}")
+
+        data = await self._read_exactly(frame_size)
+        return decode_message(data)
+
+    async def _read_exactly(self, size: int) -> bytes:
+        """Read an exact number of bytes, optionally enforcing a timeout."""
+        operation = self.reader.readexactly(size)
+
+        if self.read_timeout is None:
+            return await operation
+
+        return await asyncio.wait_for(
+            operation,
+            timeout=self.read_timeout,
+        )
+
+    async def send_message(self, message: Message) -> None:
+        """Encode and send one length-prefixed message."""
+        data = encode_message(message)
+
+        if not data or len(data) > self.max_frame_size:
+            raise ValueError(
+                f"Message size {len(data)} exceeds TCP frame limits"
+            )
+
+        frame = struct.pack("!I", len(data)) + data
+
+        async with self._write_lock:
+            if self.writer.is_closing():
+                raise ConnectionError("TCP connection is closing")
+
+            self.writer.write(frame)
+            await asyncio.wait_for(
+                self.writer.drain(),
+                timeout=self.write_timeout,
+            )
+
+    async def close(self) -> None:
+        """Close this connection gracefully."""
+        if not self.writer.is_closing():
+            self.writer.close()
+
+        try:
+            await self.writer.wait_closed()
+        except (ConnectionError, OSError):
+            logger.debug("TCP connection closed with a socket error")
+
+
+class MeshWeaverTCPServer:
+    """Asynchronous TCP server supporting multiple framed messages."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        message_handler: TCPMessageHandler,
+        *,
+        max_frame_size: int = MAX_PACKET_SIZE,
+        write_timeout: float = DEFAULT_WRITE_TIMEOUT,
+        read_timeout: float | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+    ) -> None:
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError("host must be a non-empty string")
+
+        if (
+            not isinstance(port, int)
+            or isinstance(port, bool)
+            or not 0 <= port <= 65535
+        ):
+            raise ValueError("port must be between 0 and 65535")
+
+        if (
+            not isinstance(max_frame_size, int)
+            or isinstance(max_frame_size, bool)
+            or not 1 <= max_frame_size <= MAX_PACKET_SIZE
+        ):
+            raise ValueError(
+                f"max_frame_size must be between 1 and {MAX_PACKET_SIZE}"
+            )
+
+        if write_timeout <= 0:
+            raise ValueError("write_timeout must be positive")
+
+        if read_timeout is not None and read_timeout <= 0:
+            raise ValueError("read_timeout must be positive or None")
+
+        if not callable(message_handler):
+            raise ValueError("message_handler must be callable")
+
+        self.host = host
+        self.port = port
+        self.message_handler = message_handler
+        self.max_frame_size = max_frame_size
+        self.write_timeout = write_timeout
+        self.read_timeout = read_timeout
+        self.ssl_context = ssl_context
+
+        self._server: asyncio.Server | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
+
+    @property
+    def is_running(self) -> bool:
+        """Return whether the TCP server is accepting connections."""
+        return self._server is not None and self._server.is_serving()
+
+    @property
+    def address(self) -> tuple[str, int] | None:
+        """Return the actual listening address."""
+        if self._server is None or not self._server.sockets:
+            return None
+
+        address = self._server.sockets[0].getsockname()
+        return str(address[0]), int(address[1])
+
+    async def start(self) -> None:
+        """Start accepting incoming TCP connections."""
+        if self._server is not None:
+            raise RuntimeError("TCP server has already been started")
+
+        self._server = await asyncio.start_server(
+            self._handle_client,
+            self.host,
+            self.port,
+            ssl=self.ssl_context,
+        )
+
+        logger.info("TCP listener started on %s", self.address)
+
+    async def _handle_client(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """Process multiple messages from one connected client."""
+        self._writers.add(writer)
+
+        connection = MeshWeaverTCPConnection(
+            reader,
+            writer,
+            max_frame_size=self.max_frame_size,
+            write_timeout=self.write_timeout,
+            read_timeout=self.read_timeout,
+        )
+
+        logger.debug("TCP client connected: %s", connection.peer_address)
+
+        try:
+            while True:
+                message = await connection.receive_message()
+
+                try:
+                    result: Any = self.message_handler(message, connection)
+
+                    if inspect.isawaitable(result):
+                        await result
+
+                except Exception:
+                    logger.exception(
+                        "TCP message handler failed for %s",
+                        connection.peer_address,
+                    )
+
+        except asyncio.IncompleteReadError:
+            logger.debug(
+                "TCP client disconnected: %s",
+                connection.peer_address,
+            )
+
+        except asyncio.TimeoutError:
+            logger.warning(
+                "TCP client timed out: %s",
+                connection.peer_address,
+            )
+
+        except (ConnectionError, OSError):
+            logger.debug(
+                "TCP connection lost: %s",
+                connection.peer_address,
+            )
+
+        except Exception:
+            logger.exception(
+                "TCP connection failed: %s",
+                connection.peer_address,
+            )
+
+        finally:
+            self._writers.discard(writer)
+            await connection.close()
+
+    async def close(self) -> None:
+        """Stop accepting connections and close active clients."""
+        server = self._server
+        self._server = None
+
+        if server is not None:
+            server.close()
+
+        writers = list(self._writers)
+
+        for writer in writers:
+            writer.close()
+
+        if writers:
+            await asyncio.gather(
+                *(writer.wait_closed() for writer in writers),
+                return_exceptions=True,
+            )
+
+        if server is not None:
+            await server.wait_closed()
+
+        self._writers.clear()
+        logger.info("TCP listener stopped")
+
+
+class MeshWeaverTCPClient:
+    """Send framed MeshWeaver messages to a remote TCP listener."""
+
+    def __init__(
+        self,
+        *,
+        max_frame_size: int = MAX_PACKET_SIZE,
+        connect_timeout: float = 10.0,
+        write_timeout: float = DEFAULT_WRITE_TIMEOUT,
+        ssl_context: ssl.SSLContext | None = None,
+    ) -> None:
+        if (
+            not isinstance(max_frame_size, int)
+            or isinstance(max_frame_size, bool)
+            or not 1 <= max_frame_size <= MAX_PACKET_SIZE
+        ):
+            raise ValueError(
+                f"max_frame_size must be between 1 and {MAX_PACKET_SIZE}"
+            )
+
+        if (
+            not isinstance(connect_timeout, (int, float))
+            or isinstance(connect_timeout, bool)
+            or connect_timeout <= 0
+        ):
+            raise ValueError("connect_timeout must be positive")
+
+        if (
+            not isinstance(write_timeout, (int, float))
+            or isinstance(write_timeout, bool)
+            or write_timeout <= 0
+        ):
+            raise ValueError("write_timeout must be positive")
+
+        self.max_frame_size = max_frame_size
+        self.connect_timeout = float(connect_timeout)
+        self.write_timeout = float(write_timeout)
+        self.ssl_context = ssl_context
+
+    async def send_message(
+        self,
+        host: str,
+        port: int,
+        message: Message,
+    ) -> None:
+        """Connect, send one message, and close the connection."""
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError("host must be a non-empty string")
+
+        if (
+            not isinstance(port, int)
+            or isinstance(port, bool)
+            or not 1 <= port <= 65535
+        ):
+            raise ValueError("port must be between 1 and 65535")
+
+        if not isinstance(message, Message):
+            raise TypeError("message must be a Message instance")
+
+        connection_args: dict[str, Any] = {}
+
+        if self.ssl_context is not None:
+            connection_args["ssl"] = self.ssl_context
+            connection_args["server_hostname"] = host
+
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, **connection_args),
+            timeout=self.connect_timeout,
+        )
+
+        connection = MeshWeaverTCPConnection(
+            reader,
+            writer,
+            max_frame_size=self.max_frame_size,
+            write_timeout=self.write_timeout,
+        )
+
+        try:
+            await connection.send_message(message)
+        finally:
+            await connection.close()
+===== UDP =====
+"""Async UDP transport for MeshWeaver."""
+
+import asyncio
+import errno
+import logging
+import socket
+from collections.abc import Callable
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+Decoder = Callable[[bytes], Any]
+MessageHandler = Callable[
+    [Any, tuple[str, int], asyncio.DatagramTransport],
+    None,
+]
+
+WINERROR_CONNRESET = 10054
+
+
+def is_recoverable_udp_error(exc: BaseException) -> bool:
+    """Return True for transient UDP socket errors such as WinError 10054."""
+    if isinstance(exc, ConnectionResetError):
+        return True
+    if getattr(exc, "winerror", None) == WINERROR_CONNRESET:
+        return True
+    if getattr(exc, "errno", None) in (errno.ECONNRESET, WINERROR_CONNRESET):
+        return True
+    return False
+
+
+class MeshWeaverUDPProtocol(asyncio.DatagramProtocol):
+    """Handles incoming and outgoing UDP datagrams."""
+
+    def __init__(
+        self,
+        decoder: Decoder | None = None,
+        message_handler: MessageHandler | None = None,
+    ) -> None:
+        self.transport: asyncio.DatagramTransport | None = None
+        self.decoder = decoder
+        self.message_handler = message_handler
+        self.recoverable_errors: int = 0
+
+    def connection_made(
+        self,
+        transport: asyncio.BaseTransport,
+    ) -> None:
+        """Called when the UDP connection is established."""
+        self.transport = transport  # type: ignore[assignment]
+
+        socket_info = transport.get_extra_info("sockname")
+        logger.info("UDP listener started on %s", socket_info)
+
+    def datagram_received(
+        self,
+        data: bytes,
+        addr: tuple[str, int],
+    ) -> None:
+        """Called whenever a UDP message arrives."""
+        logger.debug("UDP datagram received from %s", addr)
+
+        try:
+            if self.decoder is not None:
+                message = self.decoder(data)
+            else:
+                message = data.decode("utf-8")
+
+            if self.message_handler is not None and self.transport is not None:
+                self.message_handler(message, addr, self.transport)
+
+        except Exception:
+            logger.exception("Could not process message received from %s", addr)
+
+    def error_received(self, exc: Exception) -> None:
+        """Called when a UDP error occurs; ignores transient ICMP resets."""
+        if is_recoverable_udp_error(exc):
+            self.recoverable_errors += 1
+            logger.debug(
+                "Ignored recoverable UDP socket error (peer unreachable/closed): %s",
+                exc,
+            )
+            return
+
+        logger.error("UDP error: %s", exc)
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        """Called when the UDP connection is closed."""
+        self.transport = None
+
+        if exc is not None:
+            logger.error("UDP connection lost: %s", exc)
+        else:
+            logger.info("UDP connection closed")
+
+
+async def start_udp_listener(
+    host: str,
+    port: int,
+    decoder: Decoder | None = None,
+    message_handler: MessageHandler | None = None,
+) -> tuple[asyncio.DatagramTransport, MeshWeaverUDPProtocol]:
+    """Start an asynchronous UDP listener."""
+    loop = asyncio.get_running_loop()
+
+    transport, protocol = await loop.create_datagram_endpoint(
+        lambda: MeshWeaverUDPProtocol(
+            decoder=decoder,
+            message_handler=message_handler,
+        ),
+        local_addr=(host, port),
+    )
+
+    sock = transport.get_extra_info("socket")
+    if sock is not None and hasattr(socket, "SIO_UDP_CONNRESET"):
+        try:
+            sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        except OSError:
+            logger.debug("Could not disable SIO_UDP_CONNRESET on socket")
+
+    return transport, protocol  # type: ignore[return-value]
+===== MAIN RUNTIME =====
+import argparse
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+
+from .cli.dashboard import run_dashboard
+from .config import NodeConfig
+from .monitoring.resource_monitor import (
+    ResourceMonitor,
+    ResourceMonitorError,
+    ResourceSnapshot,
+)
+from .network.dht import KademliaDHT
+from .network.discovery import PeerDiscovery
+from .network.heartbeat import HeartbeatManager
+from .network.peer_registry import PeerRegistry, PeerStatus
+from .network.protocol import Message, decode_message, encode_message
+from .network.tcp import (
+    MeshWeaverTCPClient,
+    MeshWeaverTCPConnection,
+    MeshWeaverTCPServer,
+    build_client_ssl_context,
+    build_server_ssl_context,
+)
+from .network.udp import start_udp_listener
+from .node import Node
+from .security.task_authorization import authorize_serialized_peer
+from .tasks.executor import SERIALIZED_TASK_TYPE, TaskExecutor
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s: %(message)s",
+)
+
+
+class ThreadSafeUDPTransport:
+    """Allow background threads to send through an asyncio UDP transport."""
+
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        transport: asyncio.DatagramTransport,
+    ) -> None:
+        self.loop = loop
+        self.transport = transport
+
+    def send(self, data: bytes, address: tuple[str, int]) -> None:
+        """Schedule UDP sending safely on the asyncio event loop."""
+        self.loop.call_soon_threadsafe(
+            self.transport.sendto,
+            data,
+            address,
+        )
+
+
+async def sample_cpu_loop(
+    monitor: ResourceMonitor,
+    cpu_state: dict[str, float | None],
+    resource_state: dict[str, ResourceSnapshot | None],
+    interval: float = 2.0,
+) -> None:
+    """Refresh CPU and RAM snapshots without blocking the event loop."""
+    while True:
+        try:
+            snapshot = await monitor.collect()
+            cpu_state["cpu_percent"] = snapshot.cpu_percent
+            resource_state["snapshot"] = snapshot
+
+        except ResourceMonitorError as exc:
+            logging.debug("Resource sample skipped: %s", exc)
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logging.exception("CPU/RAM sampling cycle failed.")
+
+        await asyncio.sleep(interval)
+
+
+async def monitor_resource_usage(
+    node_id: str,
+    peer_registry: PeerRegistry,
+    transport: asyncio.DatagramTransport,
+    resource_state: dict[str, ResourceSnapshot | None],
+    interval: float = 5.0,
+    dht: KademliaDHT | None = None,
+) -> None:
+    """Send the latest CPU and RAM snapshot to active DHT neighbours."""
+    while True:
+        try:
+            snapshot = resource_state["snapshot"]
+
+            if snapshot is not None:
+                payload = {
+                    "cpu_percent": snapshot.cpu_percent,
+                    "ram_percent": snapshot.ram_percent,
+                    "ram_total_mb": snapshot.ram_total_mb,
+                    "ram_available_mb": snapshot.ram_available_mb,
+                    "timestamp": snapshot.timestamp,
+                }
+
+                message = Message(
+                    type="RESOURCE_UPDATE",
+                    sender_id=node_id,
+                    payload=payload,
+                )
+
+                encoded_message = encode_message(message)
+                target_peers = []
+
+                if dht is not None:
+                    # Use the actual public DHT API.
+                    dht_neighbours = dht.get_closest_local_peers(
+                        target_id=node_id,
+                    )
+
+                    for candidate in dht_neighbours:
+                        reg_peer = peer_registry.get_peer(
+                            candidate.node_id
+                        )
+
+                        if (
+                            reg_peer is not None
+                            and reg_peer.status == PeerStatus.ACTIVE
+                            and reg_peer.node_id != node_id
+                        ):
+                            target_peers.append(reg_peer)
+
+                if not target_peers:
+                    target_peers = [
+                        peer
+                        for peer in peer_registry.get_all_peers(
+                            status=PeerStatus.ACTIVE
+                        )
+                        if peer.node_id != node_id
+                    ]
+
+                for peer in target_peers:
+                    transport.sendto(
+                        encoded_message,
+                        (peer.host, peer.port),
+                    )
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logging.exception("Resource monitoring cycle failed.")
+
+        await asyncio.sleep(interval)
+
+
+async def dispatch_tasks_loop(
+    task_executor: TaskExecutor,
+    interval: float = 0.5,
+) -> None:
+    """Continuously requeue orphaned tasks and dispatch pending tasks."""
+    while True:
+        try:
+            requeued = await task_executor.requeue_orphaned_tasks()
+
+            for task_id in requeued:
+                logging.warning(
+                    "Requeued orphaned task as %s",
+                    task_id,
+                )
+
+            dispatched = await task_executor.dispatch_next()
+
+            if dispatched is not None:
+                task, target_peer_id = dispatched
+
+                logging.info(
+                    "Dispatched task %s (%s) to peer %s",
+                    task.task_id,
+                    task.task_type,
+                    target_peer_id,
+                )
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logging.exception("Task dispatch cycle failed.")
+
+        await asyncio.sleep(interval)
+
+
+async def probe_bootstrap_peers_loop(
+    node: Node,
+    transport: asyncio.DatagramTransport,
+    peer_registry: PeerRegistry,
+    bootstrap_peers: list[tuple[str, int]],
+    interval: float,
+) -> None:
+    """Ensure bootstrap peers without an ACTIVE registry record are probed."""
+    while True:
+        await asyncio.sleep(interval)
+
+        for host, port in bootstrap_peers:
+            existing = peer_registry.get_peer_by_address(host, port)
+
+            if (
+                existing is not None
+                and existing.status == PeerStatus.ACTIVE
+            ):
+                continue
+
+            ping = Message(
+                type="PING",
+                sender_id=node.node_id,
+                payload={"target": f"{host}:{port}"},
+            )
+
+            transport.sendto(
+                encode_message(ping),
+                (host, port),
+            )
+
+            logging.debug(
+                "Bootstrap probe PING sent to %s:%s",
+                host,
+                port,
+            )
+
+
+async def dht_lookup_loop(
+    dht: KademliaDHT,
+    node_id: str,
+    interval: float,
+    peer_registry: PeerRegistry | None = None,
+) -> None:
+    """Periodically synchronize peers and perform network-level DHT lookups."""
+    first_pass = True
+
+    while True:
+        if first_pass:
+            await asyncio.sleep(min(1.0, interval))
+            first_pass = False
+
+        try:
+            dht.sync_from_registry()
+
+            if dht.routing_table.peer_count() > 0:
+                result = await dht.lookup_peers(
+                    target_id=node_id
+                )
+
+                if peer_registry is not None:
+                    for candidate in result.peers:
+                        if candidate.node_id == node_id:
+                            continue
+
+                        if (
+                            peer_registry.get_peer(
+                                candidate.node_id
+                            )
+                            is None
+                        ):
+                            peer_registry.register_peer(
+                                node_id=candidate.node_id,
+                                host=candidate.host,
+                                port=candidate.port,
+                                status=PeerStatus.INACTIVE,
+                            )
+
+                logging.info(
+                    "DHT lookup completed: %d peers, %d queried, "
+                    "%d failed, %d newly discovered, %d iterations",
+                    len(result.peers),
+                    len(result.queried_peer_ids),
+                    len(result.failed_peer_ids),
+                    result.discovered_count,
+                    result.iterations,
+                )
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logging.exception("DHT lookup cycle failed.")
+
+        await asyncio.sleep(interval)
+
+
+async def monitor_peer_status(
+    peer_registry: PeerRegistry,
+) -> None:
+    """Log peer status changes detected in the registry."""
+    previous_statuses: dict[str, str] = {}
+
+    while True:
+        peers = peer_registry.get_all_peers()
+        active_ids = {peer.node_id for peer in peers}
+
+        for stale_id in list(previous_statuses):
+            if stale_id not in active_ids:
+                del previous_statuses[stale_id]
+
+        for peer in peers:
+            current_status = getattr(
+                peer.status,
+                "value",
+                str(peer.status),
+            )
+
+            if peer.node_id not in previous_statuses:
+                previous_statuses[peer.node_id] = current_status
+                continue
+
+            previous_status = previous_statuses[peer.node_id]
+
+            if previous_status != current_status:
+                logging.warning(
+                    "Peer %s status changed: %s -> %s",
+                    peer.node_id,
+                    previous_status,
+                    current_status,
+                )
+
+                previous_statuses[peer.node_id] = current_status
+
+        await asyncio.sleep(1)
+
+
+async def _run_and_reply_task(
+    message: Message,
+    addr: tuple[str, int],
+    transport: asyncio.DatagramTransport,
+    task_executor: TaskExecutor,
+) -> None:
+    """Execute an incoming TASK_ASSIGN and send back TASK_RESULT."""
+    result_msg = await task_executor.execute_assigned_task(message)
+
+    transport.sendto(
+        encode_message(result_msg),
+        addr,
+    )
+
+    logging.info(
+        "TASK_RESULT sent for task %s (%s) to %s:%s",
+        result_msg.payload.get("task_id"),
+        result_msg.payload.get("status"),
+        addr[0],
+        addr[1],
+    )
+
+
+async def handle_tcp_message(
+    message: Message,
+    connection: MeshWeaverTCPConnection,
+    node: Node,
+    peer_registry: PeerRegistry,
+    task_executor: TaskExecutor,
+    tcp_client: MeshWeaverTCPClient,
+    udp_transport: asyncio.DatagramTransport,
+    config: NodeConfig | None = None,
+) -> None:
+    """Validate and handle task messages received over TCP."""
+    if message.sender_id == node.node_id:
+        logging.debug("Ignoring TCP message from this node.")
+        return
+
+    peer = peer_registry.get_peer(message.sender_id)
+    remote_address = connection.peer_address
+
+    if peer is None:
+        logging.warning(
+            "Ignoring TCP message from unknown peer %s",
+            message.sender_id,
+        )
+        return
+
+    if (
+        remote_address is None
+        or remote_address[0] != peer.host
+    ):
+        logging.warning(
+            "Ignoring TCP message from unexpected address for %s",
+            message.sender_id,
+        )
+        return
+
+    if (
+        message.type == "TASK_ASSIGN"
+        and message.payload.get("task_type") == SERIALIZED_TASK_TYPE
+    ):
+        trusted = authorize_serialized_peer(
+            message.sender_id,
+            remote_address,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="tcp",
+        )
+        if not trusted:
+            logging.warning(
+                "Rejected serialized TASK_ASSIGN from unauthorized TCP peer %s",
+                message.sender_id,
+            )
+            return
+
+    if (
+        message.type == "TASK_RESULT"
+        and task_executor.expects_serialized_result(message)
+    ):
+        trusted = authorize_serialized_peer(
+            message.sender_id,
+            remote_address,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="tcp",
+        )
+        if not trusted:
+            logging.warning(
+                "Rejected serialized TASK_RESULT from unauthorized TCP peer %s",
+                message.sender_id,
+            )
+            return
+
+    if message.type == "TASK_ASSIGN":
+        logging.info(
+            "TCP TASK_ASSIGN received from %s for task %s",
+            message.sender_id,
+            message.payload.get("task_id"),
+        )
+
+        result_msg = await task_executor.execute_assigned_task(
+            message
+        )
+
+        if peer.tcp_port is not None:
+            await tcp_client.send_message(
+                peer.host,
+                peer.tcp_port,
+                result_msg,
+            )
+
+            logging.info(
+                "TCP TASK_RESULT sent for task %s to %s",
+                result_msg.payload.get("task_id"),
+                message.sender_id,
+            )
+
+        else:
+            udp_transport.sendto(
+                encode_message(result_msg),
+                (peer.host, peer.port),
+            )
+
+            logging.info(
+                "UDP fallback TASK_RESULT sent for task %s to %s",
+                result_msg.payload.get("task_id"),
+                message.sender_id,
+            )
+
+    elif message.type == "TASK_RESULT":
+        accepted = task_executor.handle_result_message(
+            message
+        )
+
+        if accepted:
+            logging.info(
+                "TCP TASK_RESULT accepted for task %s from %s",
+                message.payload.get("task_id"),
+                message.sender_id,
+            )
+        else:
+            logging.warning(
+                "TCP TASK_RESULT rejected for task %s from %s",
+                message.payload.get("task_id"),
+                message.sender_id,
+            )
+
+    else:
+        logging.warning(
+            "Ignoring unsupported TCP message type %s from %s",
+            message.type,
+            message.sender_id,
+        )
+
+
+def handle_message(
+    message: Message,
+    addr: tuple[str, int],
+    transport: asyncio.DatagramTransport,
+    node: Node,
+    discovery: PeerDiscovery,
+    heartbeat_manager: HeartbeatManager,
+    peer_registry: PeerRegistry,
+    task_executor: TaskExecutor | None = None,
+    dht: KademliaDHT | None = None,
+    config: NodeConfig | None = None,
+) -> None:
+    """Handle incoming MeshWeaver messages."""
+    if message.sender_id == node.node_id:
+        logging.debug("Ignoring message from this node.")
+        return
+
+    serialized_assignment = (
+        message.type == "TASK_ASSIGN"
+        and message.payload.get("task_type") == SERIALIZED_TASK_TYPE
+    )
+    serialized_result = (
+        message.type == "TASK_RESULT"
+        and task_executor is not None
+        and task_executor.expects_serialized_result(message)
+    )
+
+    if serialized_assignment or serialized_result:
+        peer = peer_registry.get_peer(message.sender_id)
+        if peer is None or (peer.host, peer.port) != addr:
+            logging.warning(
+                "Rejected serialized %s from %s at unexpected UDP endpoint %s:%s",
+                message.type,
+                message.sender_id,
+                addr[0],
+                addr[1],
+            )
+            return
+
+        if not authorize_serialized_peer(
+            message.sender_id,
+            addr,
+            config.trusted_serialized_peers if config is not None else (),
+            transport="udp",
+        ):
+            logging.warning(
+                "Rejected serialized %s from unauthorized UDP peer %s",
+                message.type,
+                message.sender_id,
+            )
+            return
+
+    if message.type in ("FIND_NODE", "NODES"):
+        if dht is not None:
+            dht.handle_message(
+                message,
+                addr,
+                transport,
+            )
+        else:
+            logging.warning(
+                "Ignoring DHT message because DHT is not initialized."
+            )
+
+        return
+
+    if message.type in ("PING", "PONG"):
+        peer = discovery.handle_discovery_message(
+            message,
+            addr,
+        )
+
+        if dht is not None:
+            dht.sync_from_registry()
+
+        logging.info(
+            "Peer discovered/updated: %s at %s:%s",
+            peer.node_id,
+            peer.host,
+            peer.port,
+        )
+
+    if message.type == "PING":
+        logging.info(
+            "PING received from node: %s",
+            message.sender_id,
+        )
+
+        response = heartbeat_manager.build_pong(message)
+
+        transport.sendto(
+            encode_message(response),
+            addr,
+        )
+
+        logging.info(
+            "PONG sent to %s:%s",
+            addr[0],
+            addr[1],
+        )
+
+    elif message.type == "PONG":
+        logging.info(
+            "PONG received from node: %s",
+            message.sender_id,
+        )
+
+        rtt = heartbeat_manager.handle_message(message)
+
+        if rtt is not None:
+            logging.info(
+                "Heartbeat successful with %s (RTT: %.4f seconds)",
+                message.sender_id,
+                rtt,
+            )
+        else:
+            logging.info(
+                "PONG received; no matching heartbeat request was pending."
+            )
+
+    elif message.type == "RESOURCE_UPDATE":
+        peer = peer_registry.get_peer(message.sender_id)
+
+        if peer is None:
+            logging.warning(
+                "Ignoring RESOURCE_UPDATE from unknown peer %s",
+                message.sender_id,
+            )
+            return
+
+        if (peer.host, peer.port) != addr:
+            logging.warning(
+                "Ignoring RESOURCE_UPDATE from unexpected address for %s",
+                message.sender_id,
+            )
+            return
+
+        raw_ts = message.payload["timestamp"]
+
+        parsed_ts = datetime.fromisoformat(
+            raw_ts.replace("Z", "+00:00").replace(
+                "z",
+                "+00:00",
+            )
+        ).astimezone(timezone.utc)
+
+        now_utc = datetime.now(timezone.utc)
+        age_seconds = (now_utc - parsed_ts).total_seconds()
+
+        if age_seconds < -5.0 or age_seconds > 15.0:
+            logging.warning(
+                "Ignoring stale/skewed RESOURCE_UPDATE from %s "
+                "(age=%.2fs)",
+                message.sender_id,
+                age_seconds,
+            )
+            return
+
+        if peer.resource_timestamp is not None:
+            try:
+                existing_ts = datetime.fromisoformat(
+                    peer.resource_timestamp.replace(
+                        "Z",
+                        "+00:00",
+                    ).replace(
+                        "z",
+                        "+00:00",
+                    )
+                ).astimezone(timezone.utc)
+
+                if parsed_ts <= existing_ts:
+                    logging.debug(
+                        "Ignoring out-of-order RESOURCE_UPDATE from %s",
+                        message.sender_id,
+                    )
+                    return
+
+            except ValueError:
+                pass
+
+        peer_registry.update_peer(
+            message.sender_id,
+            cpu_percent=message.payload["cpu_percent"],
+            ram_percent=message.payload["ram_percent"],
+            ram_total_mb=message.payload["ram_total_mb"],
+            ram_available_mb=message.payload["ram_available_mb"],
+            resource_timestamp=raw_ts,
+            refresh_last_seen=False,
+        )
+
+        logging.info(
+            "Resource update from %s: CPU %.2f%%, RAM %.2f%%",
+            message.sender_id,
+            message.payload["cpu_percent"],
+            message.payload["ram_percent"],
+        )
+
+    elif message.type == "TASK_ASSIGN" and task_executor is not None:
+        logging.info(
+            "TASK_ASSIGN received from %s for task %s",
+            message.sender_id,
+            message.payload.get("task_id"),
+        )
+
+        asyncio.create_task(
+            _run_and_reply_task(
+                message,
+                addr,
+                transport,
+                task_executor,
+            )
+        )
+
+    elif message.type == "TASK_RESULT" and task_executor is not None:
+        accepted = task_executor.handle_result_message(
+            message
+        )
+
+        if accepted:
+            logging.info(
+                "TASK_RESULT received for task %s: %s",
+                message.payload.get("task_id"),
+                message.payload,
+            )
+
+    elif message.type == "ERROR":
+        logging.error(
+            "ERROR received from node %s: %s",
+            message.sender_id,
+            message.payload,
+        )
+
+
+async def run_node(
+    config: NodeConfig,
+    send_ping: bool,
+    initial_task: tuple[str, dict] | None = None,
+) -> None:
+    """Start a MeshWeaver node with discovery, monitoring, and task execution."""
+    node = Node()
+    peer_registry = PeerRegistry()
+    discovery = PeerDiscovery(peer_registry)
+
+    resource_monitor = ResourceMonitor()
+
+    cpu_state: dict[str, float | None] = {
+        "cpu_percent": None
+    }
+
+    resource_state: dict[str, ResourceSnapshot | None] = {
+        "snapshot": None
+    }
+
+    transport = None
+    heartbeat_manager = None
+    task_executor = None
+
+    tcp_server: MeshWeaverTCPServer | None = None
+
+    # TLS is optional. NodeConfig validates that the certificate, private
+    # key, and CA file are either all supplied or all omitted.
+    tcp_server_ssl_context = None
+    tcp_client_ssl_context = None
+
+    if config.tls_certfile is not None:
+        tcp_server_ssl_context = build_server_ssl_context(
+            certfile=config.tls_certfile,
+            keyfile=config.tls_keyfile,
+            ca_file=config.tls_ca_file,
+        )
+        tcp_client_ssl_context = build_client_ssl_context(
+            certfile=config.tls_certfile,
+            keyfile=config.tls_keyfile,
+            ca_file=config.tls_ca_file,
+        )
+        logging.info("Mutual TLS is enabled for TCP task transport.")
+
+    # Preserve the original no-argument construction when TLS is disabled.
+    tcp_client = (
+        MeshWeaverTCPClient(ssl_context=tcp_client_ssl_context)
+        if tcp_client_ssl_context is not None
+        else MeshWeaverTCPClient()
+    )
+    dht: KademliaDHT | None = None
+
+    background_tasks: list[asyncio.Task] = []
+
+    try:
+        transport, _protocol = await start_udp_listener(
+            config.listen_host,
+            config.listen_port,
+            decoder=decode_message,
+            message_handler=lambda message, addr, udp_transport: (
+                handle_message(
+                    message,
+                    addr,
+                    udp_transport,
+                    node,
+                    discovery,
+                    heartbeat_manager,
+                    peer_registry,
+                    task_executor,
+                    dht,
+                    config,
+                )
+                if heartbeat_manager is not None
+                else None
+            ),
+        )
+
+        address = transport.get_extra_info("sockname")
+
+        loop = asyncio.get_running_loop()
+
+        heartbeat_transport = ThreadSafeUDPTransport(
+            loop,
+            transport,
+        )
+
+        dht = KademliaDHT(
+            local_node_id=node.node_id,
+            registry=peer_registry,
+            transport=transport,
+        )
+
+        discovery.attach_dht(dht)
+
+        logging.info("Kademlia DHT initialized.")
+
+        task_executor = TaskExecutor(
+            node_id=node.node_id,
+            transport=transport,
+            peer_registry=peer_registry,
+            config=config,
+            tcp_client=tcp_client,
+        )
+
+        tcp_server_options = {}
+        if tcp_server_ssl_context is not None:
+            tcp_server_options["ssl_context"] = tcp_server_ssl_context
+
+        tcp_server = MeshWeaverTCPServer(
+            config.listen_host,
+            config.tcp_listen_port,
+            lambda message, connection: handle_tcp_message(
+                message,
+                connection,
+                node,
+                peer_registry,
+                task_executor,
+                tcp_client,
+                transport,
+                config,
+            ),
+            **tcp_server_options,
+        )
+
+        await tcp_server.start()
+
+        tcp_address = tcp_server.address
+        tcp_port = tcp_address[1]
+
+        logging.info(
+            "TCP task transport listening on %s:%s",
+            tcp_address[0],
+            tcp_port,
+        )
+
+        heartbeat_manager = HeartbeatManager(
+            node_id=node.node_id,
+            transport=heartbeat_transport,
+            peer_registry=peer_registry,
+            interval=config.heartbeat_interval_seconds,
+            timeout=config.heartbeat_timeout_seconds,
+            cpu_provider=lambda: cpu_state["cpu_percent"],
+            tcp_port=tcp_port,
+        )
+
+        if send_ping:
+            if not config.bootstrap_peers:
+                raise ValueError(
+                    "A bootstrap peer is required when --ping is enabled."
+                )
+
+            bootstrap_host, bootstrap_port = (
+                config.bootstrap_peers[0]
+            )
+
+            ping = Message(
+                type="PING",
+                sender_id=node.node_id,
+                payload={
+                    "target": (
+                        f"{bootstrap_host}:{bootstrap_port}"
+                    )
+                },
+            )
+
+            transport.sendto(
+                encode_message(ping),
+                (bootstrap_host, bootstrap_port),
+            )
+
+            logging.info(
+                "Initial PING sent to %s:%s",
+                bootstrap_host,
+                bootstrap_port,
+            )
+
+        if initial_task is not None:
+            task_type, task_payload = initial_task
+
+            queued = await task_executor.submit_task(
+                task_type,
+                task_payload,
+            )
+
+            logging.info(
+                "Enqueued initial task %s (%s)",
+                queued.task_id,
+                queued.task_type,
+            )
+
+        heartbeat_manager.start()
+
+        logging.info("Heartbeat manager started.")
+
+        background_tasks.extend(
+            [
+                asyncio.create_task(
+                    monitor_peer_status(peer_registry)
+                ),
+                asyncio.create_task(
+                    sample_cpu_loop(
+                        resource_monitor,
+                        cpu_state,
+                        resource_state,
+                    )
+                ),
+                asyncio.create_task(
+                    monitor_resource_usage(
+                        node.node_id,
+                        peer_registry,
+                        transport,
+                        resource_state,
+                        interval=config.heartbeat_interval_seconds,
+                        dht=dht,
+                    )
+                ),
+                asyncio.create_task(
+                    dispatch_tasks_loop(task_executor)
+                ),
+            ]
+        )
+
+        background_tasks.append(
+            asyncio.create_task(
+                dht_lookup_loop(
+                    dht,
+                    node.node_id,
+                    config.heartbeat_interval_seconds,
+                    peer_registry=peer_registry,
+                )
+            )
+        )
+
+        if config.bootstrap_peers:
+            background_tasks.append(
+                asyncio.create_task(
+                    probe_bootstrap_peers_loop(
+                        node,
+                        transport,
+                        peer_registry,
+                        config.bootstrap_peers,
+                        config.heartbeat_interval_seconds,
+                    )
+                )
+            )
+
+        logging.info(
+            "Peer status, CPU/RAM monitoring, task dispatcher, "
+            "and DHT lookup started."
+        )
+
+        background_tasks.append(
+            asyncio.create_task(
+                run_dashboard(
+                    node=node,
+                    config=config,
+                    peer_registry=peer_registry,
+                    cpu_state=cpu_state,
+                    resource_state=resource_state,
+                    dht=dht,
+                    task_executor=task_executor,
+                    udp_address=address,
+                    tcp_server=tcp_server,
+                )
+            )
+        )
+
+        await asyncio.Event().wait()
+
+    finally:
+        if heartbeat_manager is not None:
+            heartbeat_manager.stop()
+            logging.info("Heartbeat manager stopped.")
+
+        for task in background_tasks:
+            task.cancel()
+
+        for task in background_tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logging.exception(
+                    "Background task failed during shutdown."
+                )
+
+        if tcp_server is not None:
+            try:
+                await tcp_server.close()
+                logging.info("TCP listener closed.")
+            except Exception:
+                logging.exception(
+                    "Error closing TCP listener."
+                )
+
+        if dht is not None:
+            dht.attach_transport(None)
+
+        if transport is not None:
+            transport.close()
+            logging.info("UDP listener closed.")
+
+        print("\nMeshWeaver node stopped.")
+
+
+def main() -> None:
+    """Start the application."""
+    parser = argparse.ArgumentParser(
+        description="Start a MeshWeaver network node."
+    )
+
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="IP address to listen on.",
+    )
+
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=9000,
+        help="UDP listening port.",
+    )
+
+    parser.add_argument(
+        "--peer-host",
+        help="IP address of the bootstrap peer.",
+    )
+
+    parser.add_argument(
+        "--peer-port",
+        type=int,
+        help="Port of the bootstrap peer.",
+    )
+
+    parser.add_argument(
+        "--ping",
+        action="store_true",
+        help="Send an initial PING to the bootstrap peer.",
+    )
+
+    parser.add_argument(
+        "--submit-task",
+        help=(
+            "Submit a task on startup as "
+            "'<type>:<json_payload>' "
+            "(e.g. 'sum:{\"numbers\":[1,2,3]}')."
+        ),
+    )
+
+    parser.add_argument(
+        "--trusted-serialized-peer",
+        action="append",
+        default=[],
+        metavar="NODE_ID,HOST,UDP_PORT",
+        help=(
+            "Authorize a peer for serialized task messages. "
+            "May be specified multiple times."
+        ),
+    )
+
+    parser.add_argument(
+        "--tls-certfile",
+        help="PEM certificate file for mutual TLS on TCP connections.",
+    )
+
+    parser.add_argument(
+        "--tls-keyfile",
+        help="PEM private key file matching --tls-certfile.",
+    )
+
+    parser.add_argument(
+        "--tls-ca-file",
+        help="PEM CA bundle used to verify peer certificates.",
+    )
+
+    args = parser.parse_args()
+
+    trusted_serialized_peers: list[tuple[str, str, int]] = []
+
+    for entry in args.trusted_serialized_peer:
+        parts = entry.split(",")
+
+        if len(parts) != 3:
+            parser.error(
+                "--trusted-serialized-peer must follow "
+                "'NODE_ID,HOST,UDP_PORT'."
+            )
+
+        node_id, host, raw_port = (
+            part.strip() for part in parts
+        )
+
+        if not node_id or not host or not raw_port:
+            parser.error(
+                "--trusted-serialized-peer requires "
+                "non-empty NODE_ID, HOST, and UDP_PORT."
+            )
+
+        try:
+            udp_port = int(raw_port)
+        except ValueError:
+            parser.error(
+                "--trusted-serialized-peer UDP_PORT must be an integer."
+            )
+
+        trusted_serialized_peers.append(
+            (node_id, host, udp_port)
+        )
+
+    if (args.peer_host is None) != (args.peer_port is None):
+        parser.error(
+            "--peer-host and --peer-port must be provided together."
+        )
+
+    if args.ping and args.peer_host is None:
+        parser.error(
+            "--ping requires --peer-host and --peer-port."
+        )
+
+    initial_task: tuple[str, dict] | None = None
+
+    if args.submit_task is not None:
+        if ":" not in args.submit_task:
+            parser.error(
+                "--submit-task must follow "
+                "'<task_type>:<json_payload>'."
+            )
+
+        task_type, raw_json = args.submit_task.split(
+            ":",
+            maxsplit=1,
+        )
+
+        try:
+            parsed_payload = json.loads(raw_json)
+
+        except json.JSONDecodeError as exc:
+            parser.error(
+                f"Invalid JSON payload in --submit-task: {exc}"
+            )
+
+        if not isinstance(parsed_payload, dict):
+            parser.error(
+                "--submit-task JSON payload must be a JSON object."
+            )
+
+        if not task_type.strip():
+            parser.error(
+                "--submit-task requires a non-empty task type."
+            )
+
+        initial_task = (
+            task_type.strip(),
+            parsed_payload,
+        )
+
+    try:
+        config = NodeConfig(
+            listen_host=args.host,
+            listen_port=args.port,
+            bootstrap_peers=(
+                [(args.peer_host, args.peer_port)]
+                if (
+                    args.peer_host is not None
+                    and args.peer_port is not None
+                )
+                else []
+            ),
+            trusted_serialized_peers=trusted_serialized_peers,
+            tls_certfile=args.tls_certfile,
+            tls_keyfile=args.tls_keyfile,
+            tls_ca_file=args.tls_ca_file,
+        )
+
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    try:
+        asyncio.run(
+            run_node(
+                config,
+                args.ping,
+                initial_task=initial_task,
+            )
+        )
+
+    except KeyboardInterrupt:
+        print("\nShutdown requested by user.")
+
+
+if __name__ == "__main__":
+    main()===== NODE =====
+import socket
+import uuid
+from dataclasses import asdict, dataclass, field
+
+
+@dataclass
+class Node:
+    """Represents a single MeshWeaver network node."""
+
+    node_id: str = field(default_factory=lambda: f"node-{uuid.uuid4().hex[:8]}")
+    hostname: str = field(default_factory=socket.gethostname)
+    status: str = "active"
+
+    def get_info(self) -> dict:
+        """Return information about this node."""
+        return asdict(self)
+===== PEER REGISTRY =====
+
+"""Thread-safe registry for MeshWeaver network peers."""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import asdict, dataclass, replace
+from enum import Enum
+from typing import Any
+
+
+class PeerStatus(str, Enum):
+    """Connection state of a known peer."""
+
+    ACTIVE = "active"
+    INACTIVE = "inactive"
+
+
+@dataclass
+class PeerRecord:
+    """Metadata associated with one peer node."""
+
+    node_id: str
+    host: str
+    port: int
+    status: PeerStatus = PeerStatus.ACTIVE
+    cpu_percent: float | None = None
+    last_seen: float = 0.0
+    ram_percent: float | None = None
+    ram_total_mb: float | None = None
+    ram_available_mb: float | None = None
+    resource_timestamp: str | None = None
+    tcp_port: int | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.status, str) and not isinstance(self.status, PeerStatus):
+            self.status = PeerStatus(self.status.lower())
+
+        if self.last_seen == 0.0:
+            self.last_seen = time.time()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-friendly representation."""
+        data = asdict(self)
+        data["status"] = self.status.value
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PeerRecord:
+        """Build a peer record from a mapping."""
+        return cls(
+            node_id=data["node_id"],
+            host=data["host"],
+            port=data["port"],
+            status=data.get("status", PeerStatus.ACTIVE),
+            cpu_percent=data.get("cpu_percent"),
+            last_seen=data.get("last_seen", time.time()),
+            ram_percent=data.get("ram_percent"),
+            ram_total_mb=data.get("ram_total_mb"),
+            ram_available_mb=data.get("ram_available_mb"),
+            resource_timestamp=data.get("resource_timestamp"),
+            tcp_port=data.get("tcp_port"),
+        )
+
+
+class PeerRegistry:
+    """Thread-safe in-memory registry of known network peers."""
+
+    def __init__(self) -> None:
+        self._peers: dict[str, PeerRecord] = {}
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _validate_percentage(
+        value: float | None,
+        field_name: str,
+    ) -> None:
+        if value is not None and (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+            or not 0 <= value <= 100
+        ):
+            raise ValueError(f"{field_name} must be between 0 and 100")
+
+    @staticmethod
+    def _validate_optional_positive_number(
+        value: float | None,
+        field_name: str,
+        allow_zero: bool = False,
+    ) -> None:
+        if value is None:
+            return
+
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+        ):
+            raise ValueError(f"{field_name} must be a finite number")
+
+        if allow_zero and value < 0:
+            raise ValueError(f"{field_name} must be non-negative")
+
+        if not allow_zero and value <= 0:
+            raise ValueError(f"{field_name} must be positive")
+
+    @classmethod
+    def _validate_resource_metrics(
+        cls,
+        cpu_percent: float | None,
+        ram_percent: float | None,
+        ram_total_mb: float | None,
+        ram_available_mb: float | None,
+        resource_timestamp: str | None,
+    ) -> None:
+        cls._validate_percentage(cpu_percent, "cpu_percent")
+        cls._validate_percentage(ram_percent, "ram_percent")
+
+        cls._validate_optional_positive_number(
+            ram_total_mb,
+            "ram_total_mb",
+        )
+
+        cls._validate_optional_positive_number(
+            ram_available_mb,
+            "ram_available_mb",
+            allow_zero=True,
+        )
+
+        if (
+            ram_total_mb is not None
+            and ram_available_mb is not None
+            and ram_available_mb > ram_total_mb
+        ):
+            raise ValueError("ram_available_mb cannot exceed ram_total_mb")
+
+        if resource_timestamp is not None and (
+            not isinstance(resource_timestamp, str)
+            or not resource_timestamp.strip()
+        ):
+            raise ValueError("resource_timestamp must be a non-empty string")
+
+    @classmethod
+    def _validate_peer(
+        cls,
+        node_id: str,
+        host: str,
+        port: int,
+        cpu_percent: float | None,
+        last_seen: float | None,
+        ram_percent: float | None = None,
+        ram_total_mb: float | None = None,
+        ram_available_mb: float | None = None,
+        resource_timestamp: str | None = None,
+        tcp_port: int | None = None,
+    ) -> None:
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id must be a non-empty string")
+
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError("host must be a non-empty string")
+
+        if (
+            not isinstance(port, int)
+            or isinstance(port, bool)
+            or not 1 <= port <= 65535
+        ):
+            raise ValueError("port must be an integer between 1 and 65535")
+
+        if tcp_port is not None and (
+            not isinstance(tcp_port, int)
+            or isinstance(tcp_port, bool)
+            or not 1 <= tcp_port <= 65535
+        ):
+            raise ValueError("tcp_port must be between 1 and 65535")
+
+        cls._validate_resource_metrics(
+            cpu_percent,
+            ram_percent,
+            ram_total_mb,
+            ram_available_mb,
+            resource_timestamp,
+        )
+
+        if last_seen is not None and (
+            not isinstance(last_seen, (int, float))
+            or isinstance(last_seen, bool)
+            or not math.isfinite(last_seen)
+        ):
+            raise ValueError("last_seen must be a finite timestamp")
+
+    @staticmethod
+    def _copy(peer: PeerRecord) -> PeerRecord:
+        return replace(peer)
+
+    def evict_endpoint_duplicates(
+        self,
+        keep_node_id: str,
+        host: str,
+        port: int,
+    ) -> list[str]:
+        """Remove stale peer records sharing (host, port) with another node_id."""
+        with self._lock:
+            stale_ids = [
+                existing_id
+                for existing_id, existing_peer in self._peers.items()
+                if existing_id != keep_node_id
+                and existing_peer.host == host
+                and existing_peer.port == port
+            ]
+            for stale_id in stale_ids:
+                del self._peers[stale_id]
+            return stale_ids
+
+    def register_peer(
+        self,
+        node_id: str,
+        host: str,
+        port: int,
+        status: PeerStatus | str = PeerStatus.ACTIVE,
+        cpu_percent: float | None = None,
+        last_seen: float | None = None,
+        ram_percent: float | None = None,
+        ram_total_mb: float | None = None,
+        ram_available_mb: float | None = None,
+        resource_timestamp: str | None = None,
+        tcp_port: int | None = None,
+    ) -> PeerRecord:
+        """Register a peer, replacing any existing record with the same ID."""
+        self._validate_peer(
+            node_id,
+            host,
+            port,
+            cpu_percent,
+            last_seen,
+            ram_percent,
+            ram_total_mb,
+            ram_available_mb,
+            resource_timestamp,
+            tcp_port,
+        )
+
+        try:
+            peer_status = PeerStatus(status)
+        except ValueError as exc:
+            raise ValueError(f"Unsupported peer status: {status!r}") from exc
+
+        record = PeerRecord(
+            node_id=node_id,
+            host=host,
+            port=port,
+            status=peer_status,
+            cpu_percent=cpu_percent,
+            last_seen=(time.time() if last_seen is None else float(last_seen)),
+            ram_percent=ram_percent,
+            ram_total_mb=ram_total_mb,
+            ram_available_mb=ram_available_mb,
+            resource_timestamp=resource_timestamp,
+            tcp_port=tcp_port,
+        )
+
+        with self._lock:
+            self._peers[node_id] = record
+            return self._copy(record)
+
+    def get_peer(self, node_id: str) -> PeerRecord | None:
+        """Return a copy of a peer record, or None when unknown."""
+        with self._lock:
+            peer = self._peers.get(node_id)
+            return self._copy(peer) if peer is not None else None
+
+    def get_peer_by_address(self, host: str, port: int) -> PeerRecord | None:
+        """Return a copy of a peer matching (host, port), or None when unknown."""
+        with self._lock:
+            matches = [
+                peer
+                for peer in self._peers.values()
+                if peer.host == host and peer.port == port
+            ]
+            if not matches:
+                return None
+            matches.sort(
+                key=lambda p: (p.status == PeerStatus.ACTIVE, p.last_seen),
+                reverse=True,
+            )
+            return self._copy(matches[0])
+
+    def get_all_peers(
+        self,
+        status: PeerStatus | str | None = None,
+        as_dicts: bool = False,
+    ) -> list[PeerRecord] | list[dict[str, Any]]:
+        """Return copies of all peers, optionally filtered by status."""
+        target = PeerStatus(status) if status is not None else None
+
+        with self._lock:
+            peers = [
+                self._copy(peer)
+                for peer in self._peers.values()
+                if target is None or peer.status == target
+            ]
+
+        return [peer.to_dict() for peer in peers] if as_dicts else peers
+
+    def update_peer(
+        self,
+        node_id: str,
+        host: str | None = None,
+        port: int | None = None,
+        status: PeerStatus | str | None = None,
+        cpu_percent: float | None = None,
+        last_seen: float | None = None,
+        refresh_last_seen: bool = True,
+        ram_percent: float | None = None,
+        ram_total_mb: float | None = None,
+        ram_available_mb: float | None = None,
+        resource_timestamp: str | None = None,
+        tcp_port: int | None = None,
+    ) -> PeerRecord | None:
+        """Update an existing peer and return a detached copy."""
+        with self._lock:
+            current = self._peers.get(node_id)
+
+            if current is None:
+                return None
+
+            new_host = current.host if host is None else host
+            new_port = current.port if port is None else port
+            new_cpu = current.cpu_percent if cpu_percent is None else cpu_percent
+            new_ram_percent = (
+                current.ram_percent if ram_percent is None else ram_percent
+            )
+            new_ram_total = (
+                current.ram_total_mb if ram_total_mb is None else ram_total_mb
+            )
+            new_ram_available = (
+                current.ram_available_mb
+                if ram_available_mb is None
+                else ram_available_mb
+            )
+            new_resource_timestamp = (
+                current.resource_timestamp
+                if resource_timestamp is None
+                else resource_timestamp
+            )
+
+            new_tcp_port = current.tcp_port if tcp_port is None else tcp_port
+
+            new_last_seen = (
+                float(last_seen)
+                if last_seen is not None
+                else (time.time() if refresh_last_seen else current.last_seen)
+            )
+
+            self._validate_peer(
+                node_id,
+                new_host,
+                new_port,
+                new_cpu,
+                new_last_seen,
+                new_ram_percent,
+                new_ram_total,
+                new_ram_available,
+                new_resource_timestamp,
+                new_tcp_port,
+            )
+
+            try:
+                new_status = current.status if status is None else PeerStatus(status)
+            except ValueError as exc:
+                raise ValueError(f"Unsupported peer status: {status!r}") from exc
+
+            updated = replace(
+                current,
+                host=new_host,
+                port=new_port,
+                status=new_status,
+                cpu_percent=new_cpu,
+                last_seen=new_last_seen,
+                ram_percent=new_ram_percent,
+                ram_total_mb=new_ram_total,
+                ram_available_mb=new_ram_available,
+                resource_timestamp=new_resource_timestamp,
+                tcp_port=new_tcp_port,
+            )
+
+            self._peers[node_id] = updated
+            return self._copy(updated)
+
+    def remove_peer(self, node_id: str) -> bool:
+        """Remove a peer; return True only if it existed."""
+        with self._lock:
+            return self._peers.pop(node_id, None) is not None
+
+    def purge_inactive_peers(
+        self,
+        timeout_seconds: float | None = None,
+    ) -> list[str]:
+        """Remove peers already inactive and mark newly stale peers inactive.
+
+        A peer that first becomes stale is retained as INACTIVE for this sweep.
+        It is removed by a subsequent sweep, allowing callers to observe the
+        state transition before deletion.
+        """
+        if timeout_seconds is not None and (
+            not isinstance(timeout_seconds, (int, float))
+            or isinstance(timeout_seconds, bool)
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds < 0
+        ):
+            raise ValueError("timeout_seconds must be a non-negative finite number")
+
+        now = time.time()
+        removed: list[str] = []
+
+        with self._lock:
+            for node_id, peer in list(self._peers.items()):
+                if peer.status == PeerStatus.INACTIVE:
+                    del self._peers[node_id]
+                    removed.append(node_id)
+                elif (
+                    timeout_seconds is not None
+                    and now - peer.last_seen > timeout_seconds
+                ):
+                    peer.status = PeerStatus.INACTIVE
+
+        return removed
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._peers)
+===== SECURITY TESTS =====
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from meshweaver import __main__ as app
+from meshweaver.config import NodeConfig
+from meshweaver.network.protocol import Message
+from meshweaver.tasks.executor import SERIALIZED_TASK_TYPE
+
+
+def _security_message(message_type, payload):
+    return Message(
+        type=message_type,
+        sender_id="remote-node",
+        payload=payload,
+    )
+
+
+def _security_peer_registry():
+    registry = Mock()
+    registry.get_peer.return_value = SimpleNamespace(
+        node_id="remote-node",
+        host="127.0.0.1",
+        port=9001,
+        tcp_port=9002,
+    )
+    return registry
+
+
+def test_udp_rejects_untrusted_serialized_assignment_before_scheduling():
+    message = _security_message(
+        "TASK_ASSIGN",
+        {
+            "task_id": "serialized-task-1",
+            "task_type": SERIALIZED_TASK_TYPE,
+        },
+    )
+    executor = Mock()
+    transport = Mock()
+
+    with patch.object(app.asyncio, "create_task") as create_task:
+        app.handle_message(
+            message,
+            ("127.0.0.1", 9001),
+            transport,
+            SimpleNamespace(node_id="local-node"),
+            Mock(),
+            Mock(),
+            _security_peer_registry(),
+            task_executor=executor,
+            config=NodeConfig(),
+        )
+
+    create_task.assert_not_called()
+
+
+def test_udp_rejects_untrusted_serialized_result_before_processing():
+    message = _security_message(
+        "TASK_RESULT",
+        {"task_id": "serialized-task-2", "status": "completed"},
+    )
+    executor = Mock()
+    executor.expects_serialized_result.return_value = True
+
+    app.handle_message(
+        message,
+        ("127.0.0.1", 9001),
+        Mock(),
+        SimpleNamespace(node_id="local-node"),
+        Mock(),
+        Mock(),
+        _security_peer_registry(),
+        task_executor=executor,
+        config=NodeConfig(),
+    )
+
+    executor.handle_result_message.assert_not_called()
+
+
+def test_tcp_rejects_untrusted_serialized_assignment_before_execution():
+    message = _security_message(
+        "TASK_ASSIGN",
+        {
+            "task_id": "serialized-task-3",
+            "task_type": SERIALIZED_TASK_TYPE,
+        },
+    )
+    executor = Mock()
+    executor.execute_assigned_task = AsyncMock()
+
+    asyncio.run(
+        app.handle_tcp_message(
+            message,
+            SimpleNamespace(peer_address=("127.0.0.1", 50000)),
+            SimpleNamespace(node_id="local-node"),
+            _security_peer_registry(),
+            executor,
+            Mock(),
+            Mock(),
+            config=NodeConfig(),
+        )
+    )
+
+    executor.execute_assigned_task.assert_not_awaited()
+
+
+def test_tcp_rejects_untrusted_serialized_result_before_processing():
+    message = _security_message(
+        "TASK_RESULT",
+        {"task_id": "serialized-task-4", "status": "completed"},
+    )
+    executor = Mock()
+    executor.expects_serialized_result.return_value = True
+
+    asyncio.run(
+        app.handle_tcp_message(
+            message,
+            SimpleNamespace(peer_address=("127.0.0.1", 50000)),
+            SimpleNamespace(node_id="local-node"),
+            _security_peer_registry(),
+            executor,
+            Mock(),
+            Mock(),
+            config=NodeConfig(),
+        )
+    )
+
+    executor.handle_result_message.assert_not_called()
+===== EXECUTOR TESTS =====
+
+"""Unit and two-node UDP integration tests for TaskExecutor."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+from meshweaver.config import NodeConfig
+from meshweaver.network.discovery import PeerDiscovery
+from meshweaver.network.heartbeat import HeartbeatManager
+from meshweaver.network.peer_registry import PeerRegistry, PeerStatus
+from meshweaver.network.protocol import (
+    Message,
+    MessageType,
+    decode_message,
+    encode_message,
+)
+from meshweaver.network.udp import start_udp_listener
+from meshweaver.tasks.executor import TaskExecutor
+from meshweaver.tasks.serializer import (
+    encode_base64,
+    generate_result_hash,
+    serialize_result,
+)
+from meshweaver.tasks.task import TaskStatus
+
+
+class DummyTransport:
+    """In-memory transport capturing sent UDP packets."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[bytes, tuple[str, int]]] = []
+
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> None:
+        self.sent.append((data, addr))
+
+
+class FailingTransport:
+    """Transport that simulates a network send failure."""
+
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> None:
+        raise OSError("Simulated UDP send failure")
+
+
+def test_dispatch_selects_lowest_cpu_peer_and_completes_on_result() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-busy", "127.0.0.1", 9101, status=PeerStatus.ACTIVE, cpu_percent=78.5
+        )
+        registry.register_peer(
+            "node-idle", "127.0.0.1", 9102, status=PeerStatus.ACTIVE, cpu_percent=12.0
+        )
+
+        transport = DummyTransport()
+        executor = TaskExecutor("node-coord", transport, registry)
+
+        task = await executor.submit_task("sum", {"numbers": [10, 20, 30]})
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        dispatched_task, target_id = dispatched
+        assert dispatched_task.task_id == task.task_id
+        assert target_id == "node-idle"
+        assert task.status == TaskStatus.RUNNING
+        assert len(transport.sent) == 1
+
+        raw_packet, dest_addr = transport.sent[0]
+        assert dest_addr == ("127.0.0.1", 9102)
+        assign_msg = decode_message(raw_packet)
+        assert assign_msg.type == MessageType.TASK_ASSIGN
+        assert assign_msg.payload["task_id"] == task.task_id
+        assert assign_msg.payload["assignment_attempt"] == 1
+
+        result_msg = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-idle",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"sum": 60},
+            },
+        )
+        assert executor.handle_result_message(result_msg) is True
+        assert task.status == TaskStatus.COMPLETED
+        assert executor.get_result(task.task_id)["output"] == {"sum": 60}
+
+        # A duplicate result must not complete or overwrite the task again.
+        assert executor.handle_result_message(result_msg) is False
+
+    asyncio.run(run_test())
+
+
+def test_requeue_orphaned_tasks_preserves_id_and_is_idempotent() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker", "127.0.0.1", 9103, status=PeerStatus.ACTIVE, cpu_percent=15.0
+        )
+        transport = DummyTransport()
+        executor = TaskExecutor("node-coord", transport, registry)
+
+        original = await executor.submit_task("echo", {"msg": "hello"})
+        await executor.dispatch_next()
+        assert original.status == TaskStatus.RUNNING
+
+        registry.update_peer("node-worker", status=PeerStatus.INACTIVE)
+        requeued_ids = await executor.requeue_orphaned_tasks()
+
+        assert requeued_ids == [original.task_id]
+        assert original.status == TaskStatus.PENDING
+        assert executor.task_queue.size() == 1
+
+        retry_task = executor.task_queue.get_task(original.task_id)
+        assert retry_task is original
+        assert retry_task.task_id == original.task_id
+        assert retry_task.payload == {"msg": "hello"}
+
+        # Calling recovery again must not add the same task twice.
+        assert await executor.requeue_orphaned_tasks() == []
+        assert executor.task_queue.size() == 1
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_send_failure_restores_task_to_pending_queue() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker", "127.0.0.1", 9104, status=PeerStatus.ACTIVE, cpu_percent=10.0
+        )
+        task_executor = TaskExecutor("node-coord", FailingTransport(), registry)
+
+        task = await task_executor.submit_task("echo", {"msg": "retry me"})
+
+        dispatched = await task_executor.dispatch_next()
+
+        assert dispatched is None
+        assert task.status == TaskStatus.PENDING
+        assert task_executor.task_queue.get_task(task.task_id) is task
+        assert task_executor.task_queue.size() == 1
+
+        # A later dispatch should be able to retry the same task.
+        working_transport = DummyTransport()
+        task_executor.transport = working_transport
+
+        dispatched = await task_executor.dispatch_next()
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert task.status == TaskStatus.RUNNING
+        assert task_executor.task_queue.size() == 0
+
+        assign_msg = decode_message(working_transport.sent[0][0])
+        assert assign_msg.payload["task_id"] == task.task_id
+        # The failed first send consumes attempt 1; this is attempt 2.
+        assert assign_msg.payload["assignment_attempt"] == 2
+
+    asyncio.run(run_test())
+
+
+def test_rejects_result_from_wrong_peer() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker", "127.0.0.1", 9105, status=PeerStatus.ACTIVE, cpu_percent=10.0
+        )
+        transport = DummyTransport()
+        executor = TaskExecutor("node-coord", transport, registry)
+
+        task = await executor.submit_task("echo", {"msg": "check sender"})
+        await executor.dispatch_next()
+
+        wrong_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-imposter",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"echo": {"msg": "check sender"}},
+            },
+        )
+
+        assert executor.handle_result_message(wrong_result) is False
+        assert task.status == TaskStatus.RUNNING
+        assert executor.get_result(task.task_id) is None
+
+    asyncio.run(run_test())
+
+
+def test_rejects_late_result_from_previous_assignment() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker-a",
+            "127.0.0.1",
+            9106,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=5.0,
+        )
+        transport = DummyTransport()
+        executor = TaskExecutor("node-coord", transport, registry)
+
+        task = await executor.submit_task("echo", {"msg": "recover"})
+        first_dispatch = await executor.dispatch_next()
+
+        assert first_dispatch is not None
+        assert first_dispatch[1] == "node-worker-a"
+
+        registry.update_peer("node-worker-a", status=PeerStatus.INACTIVE)
+        registry.register_peer(
+            "node-worker-b",
+            "127.0.0.1",
+            9107,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        recovered_ids = await executor.requeue_orphaned_tasks()
+        assert recovered_ids == [task.task_id]
+
+        second_dispatch = await executor.dispatch_next()
+        assert second_dispatch is not None
+        assert second_dispatch[0] is task
+        assert second_dispatch[1] == "node-worker-b"
+
+        late_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker-a",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"old": True},
+            },
+        )
+
+        assert executor.handle_result_message(late_result) is False
+        assert task.status == TaskStatus.RUNNING
+        assert executor.get_result(task.task_id) is None
+
+        valid_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker-b",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 2,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"recovered": True},
+            },
+        )
+
+        assert executor.handle_result_message(valid_result) is True
+        assert task.status == TaskStatus.COMPLETED
+        assert executor.get_result(task.task_id)["output"] == {"recovered": True}
+
+    asyncio.run(run_test())
+
+
+def test_execute_assigned_task_handles_errors_and_async_handlers() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        executor = TaskExecutor("node-worker", DummyTransport(), registry)
+
+        async def async_double(payload: dict) -> dict:
+            await asyncio.sleep(0)
+            return {"doubled": payload["value"] * 2}
+
+        executor.register_handler("double", async_double)
+
+        ok_msg = Message(
+            type=MessageType.TASK_ASSIGN,
+            sender_id="node-coord",
+            payload={
+                "task_id": "t-1",
+                "task_type": "double",
+                "payload": {"value": 21},
+                "assignment_attempt": 1,
+            },
+        )
+        ok_reply = await executor.execute_assigned_task(ok_msg)
+        assert ok_reply.type == MessageType.TASK_RESULT
+        assert ok_reply.payload["status"] == TaskStatus.COMPLETED.value
+        assert ok_reply.payload["output"] == {"doubled": 42}
+        assert ok_reply.payload["assignment_attempt"] == 1
+
+        bad_msg = Message(
+            type=MessageType.TASK_ASSIGN,
+            sender_id="node-coord",
+            payload={
+                "task_id": "t-2",
+                "task_type": "unknown_op",
+                "payload": {},
+                "assignment_attempt": 1,
+            },
+        )
+        bad_reply = await executor.execute_assigned_task(bad_msg)
+        assert bad_reply.payload["status"] == TaskStatus.FAILED.value
+        assert "Unsupported task_type" in bad_reply.payload["error"]
+        assert bad_reply.payload["assignment_attempt"] == 1
+
+    asyncio.run(run_test())
+
+
+def test_two_nodes_exchange_heartbeat_cpu_and_execute_task_over_udp() -> None:
+    async def run_test() -> None:
+        reg_a = PeerRegistry()
+        reg_b = PeerRegistry()
+        disc_a = PeerDiscovery(reg_a)
+        disc_b = PeerDiscovery(reg_b)
+
+        exec_a: TaskExecutor | None = None
+        exec_b: TaskExecutor | None = None
+        hb_a: HeartbeatManager | None = None
+        hb_b: HeartbeatManager | None = None
+        completed_event = asyncio.Event()
+
+        def handler_a(
+            msg: Message, addr: tuple[str, int], transport: asyncio.DatagramTransport
+        ) -> None:
+            if msg.type in (MessageType.PING, MessageType.PONG):
+                disc_a.handle_discovery_message(msg, addr)
+            if msg.type == MessageType.PONG and hb_a is not None:
+                hb_a.handle_message(msg)
+            elif msg.type == MessageType.TASK_RESULT and exec_a is not None:
+                if exec_a.handle_result_message(msg):
+                    completed_event.set()
+
+        def handler_b(
+            msg: Message, addr: tuple[str, int], transport: asyncio.DatagramTransport
+        ) -> None:
+            if msg.type in (MessageType.PING, MessageType.PONG):
+                disc_b.handle_discovery_message(msg, addr)
+            if msg.type == MessageType.PING and hb_b is not None:
+                pong = hb_b.build_pong(msg)
+                transport.sendto(encode_message(pong), addr)
+            elif msg.type == MessageType.TASK_ASSIGN and exec_b is not None:
+
+                async def _work() -> None:
+                    reply = await exec_b.execute_assigned_task(msg)
+                    transport.sendto(encode_message(reply), addr)
+
+                asyncio.create_task(_work())
+
+        trans_a, _ = await start_udp_listener(
+            "127.0.0.1", 0, decoder=decode_message, message_handler=handler_a
+        )
+        trans_b, _ = await start_udp_listener(
+            "127.0.0.1", 0, decoder=decode_message, message_handler=handler_b
+        )
+
+        try:
+            addr_b = trans_b.get_extra_info("sockname")
+            hb_a = HeartbeatManager("node-a", trans_a, reg_a, interval=1.0, timeout=5.0)
+            hb_b = HeartbeatManager(
+                "node-b",
+                trans_b,
+                reg_b,
+                interval=1.0,
+                timeout=5.0,
+                cpu_provider=lambda: 18.5,
+            )
+            exec_a = TaskExecutor("node-a", trans_a, reg_a)
+            exec_b = TaskExecutor("node-b", trans_b, reg_b)
+
+            reg_a.register_peer(
+                "node-b", addr_b[0], addr_b[1], status=PeerStatus.ACTIVE
+            )
+            hb_a.send_heartbeat("node-b")
+            await asyncio.sleep(0.05)
+
+            peer_b = reg_a.get_peer("node-b")
+            assert peer_b is not None
+            assert peer_b.cpu_percent == 18.5
+
+            task = await exec_a.submit_task("sha256", {"text": "meshweaver"})
+            dispatched = await exec_a.dispatch_next()
+            assert dispatched is not None
+
+            await asyncio.wait_for(completed_event.wait(), timeout=2.0)
+            assert task.status == TaskStatus.COMPLETED
+            result = exec_a.get_result(task.task_id)
+            assert result is not None
+            assert len(result["output"]["sha256"]) == 64
+        finally:
+            trans_a.close()
+            trans_b.close()
+            await asyncio.sleep(0)
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_uses_configured_heartbeat_timeout() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9105,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+            last_seen=time.time() - 20,
+        )
+
+        transport = DummyTransport()
+        config = NodeConfig(heartbeat_timeout_seconds=30)
+        executor = TaskExecutor(
+            "node-coord",
+            transport,
+            registry,
+            config=config,
+        )
+
+        task = await executor.submit_task("echo", {"msg": "hello"})
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "node-worker"
+        assert task.status == TaskStatus.RUNNING
+
+    asyncio.run(run_test())
+def test_execute_assigned_task_rejects_invalid_payload() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        executor = TaskExecutor("node-worker", DummyTransport(), registry)
+
+        message = Message(
+            type=MessageType.TASK_ASSIGN,
+            sender_id="node-coord",
+            payload={
+                "task_id": "invalid-1",
+                "task_type": "echo",
+                "payload": "not-a-dictionary",
+                "assignment_attempt": 1,
+            },
+        )
+
+        reply = await executor.execute_assigned_task(message)
+
+        assert reply.type == MessageType.TASK_RESULT
+        assert reply.payload["status"] == TaskStatus.FAILED.value
+        assert "payload" in reply.payload["error"].lower()
+
+    asyncio.run(run_test())
+
+
+def test_serialized_task_assignment_and_result_flow() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9110,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator_transport = DummyTransport()
+        coordinator = TaskExecutor(
+            "node-coord",
+            coordinator_transport,
+            registry,
+        )
+        worker = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+        )
+
+        def add_numbers(a: int, b: int) -> int:
+            return a + b
+
+        # Step 1: Submit a serialized task.
+        task = await coordinator.submit_serialized_task(
+            add_numbers, 20, 22
+        )
+
+        assert task.status == TaskStatus.PENDING
+        assert task.task_type == "__serialized__"
+
+        # Step 2: Dispatch the task to the worker.
+        dispatched = await coordinator.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "node-worker"
+
+        assign_message = decode_message(
+            coordinator_transport.sent[0][0]
+        )
+
+        assert assign_message.type == MessageType.TASK_ASSIGN
+        assert assign_message.payload["task_id"] == task.task_id
+
+        # Step 3: Worker executes the serialized task.
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        assert result_message.type == MessageType.TASK_RESULT
+        assert result_message.payload["status"] == (
+            TaskStatus.COMPLETED.value
+        )
+        assert "serialized_result" in result_message.payload
+        assert "result_hash" in result_message.payload
+
+        # Step 4: Coordinator verifies and accepts the result.
+        assert coordinator.handle_result_message(result_message) is True
+
+        assert task.status == TaskStatus.COMPLETED
+
+        stored_result = coordinator.get_result(task.task_id)
+        assert stored_result is not None
+        assert stored_result["output"] == 42
+
+    asyncio.run(run_test())
+
+
+
+def test_serialized_task_propagates_remote_exception_to_coordinator() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9111,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator = TaskExecutor(
+            "node-coord", DummyTransport(), registry
+        )
+        worker = TaskExecutor(
+            "node-worker", DummyTransport(), PeerRegistry()
+        )
+
+        def failing_task() -> None:
+            raise ValueError("Remote calculation failed")
+
+        task = await coordinator.submit_serialized_task(failing_task)
+
+        dispatched = await coordinator.dispatch_next()
+        assert dispatched is not None
+
+        assign_message = decode_message(
+            coordinator.transport.sent[0][0]
+        )
+
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        assert result_message.payload["status"] == TaskStatus.FAILED.value
+        assert result_message.payload["error"] == "Remote calculation failed"
+
+        assert coordinator.handle_result_message(result_message) is True
+
+        stored_result = coordinator.get_result(task.task_id)
+
+        assert stored_result is not None
+        assert stored_result["status"] == TaskStatus.FAILED.value
+        assert stored_result["error"] == "Remote calculation failed"
+        assert task.status == TaskStatus.FAILED
+
+    asyncio.run(run_test())
+
+
+
+def test_serialized_task_rejects_invalid_result_hash() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9112,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator_transport = DummyTransport()
+        coordinator = TaskExecutor(
+            "node-coord",
+            coordinator_transport,
+            registry,
+        )
+        worker = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+        )
+
+        async def add_numbers(a: int, b: int) -> int:
+            return a + b
+
+        task = await coordinator.submit_serialized_task(
+            add_numbers, 10, 20
+        )
+        await coordinator.dispatch_next()
+
+        assign_message = decode_message(
+            coordinator_transport.sent[0][0]
+        )
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        result_message.payload["result_hash"] = "invalid-hash"
+
+        assert coordinator.handle_result_message(result_message) is False
+        assert task.status == TaskStatus.RUNNING
+
+    asyncio.run(run_test())
+
+
+
+def test_serialized_task_rejects_malformed_result_structure() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9113,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+
+        coordinator_transport = DummyTransport()
+        coordinator = TaskExecutor(
+            "node-coord",
+            coordinator_transport,
+            registry,
+        )
+        worker = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+        )
+
+        async def add_numbers(a: int, b: int) -> int:
+            return a + b
+
+        task = await coordinator.submit_serialized_task(
+            add_numbers, 10, 20
+        )
+        await coordinator.dispatch_next()
+
+        assign_message = decode_message(
+            coordinator_transport.sent[0][0]
+        )
+        result_message = await worker.execute_assigned_task(
+            assign_message
+        )
+
+        # Replace the valid serialized result with a serialized list.
+        malformed_result = serialize_result(["not", "a", "result", "dict"])
+        result_message.payload["serialized_result"] = encode_base64(
+            malformed_result
+        )
+        result_message.payload["result_hash"] = generate_result_hash(
+            malformed_result
+        )
+
+        assert coordinator.handle_result_message(result_message) is False
+        assert task.status == TaskStatus.RUNNING
+
+    asyncio.run(run_test())

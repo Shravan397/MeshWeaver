@@ -1,4 +1,3 @@
-
 """Serialize tasks and results, encode them for JSON, and verify SHA-256 hashes."""
 
 import base64

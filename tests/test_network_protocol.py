@@ -43,6 +43,28 @@ def test_message_type_enum_is_supported():
     assert message.to_dict()["type"] == "PONG"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("tcp_port", 0),
+        ("tcp_port", True),
+        ("cpu_percent", 101),
+        ("cpu_percent", float("nan")),
+        ("active_tasks", -1),
+        ("active_tasks", True),
+    ],
+)
+def test_ping_pong_reject_invalid_peer_telemetry(field, value):
+    with pytest.raises(ProtocolValidationError) as exc:
+        Message(
+            type=MessageType.PONG,
+            sender_id="node-b",
+            payload={field: value},
+        )
+
+    assert exc.value.code == ErrorCode.INVALID_PAYLOAD.value
+
+
 def test_resource_update_message_type_is_supported():
     message = Message(
         type=MessageType.RESOURCE_UPDATE,
