@@ -1,4 +1,4 @@
-"""Kademlia Distributed Hash Table (DHT) routing, registry sync, and lookup."""
+﻿"""Kademlia Distributed Hash Table (DHT) routing, registry sync, and lookup."""
 
 from __future__ import annotations
 
