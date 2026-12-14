@@ -277,6 +277,17 @@ def _validate_resource_update_payload(payload: dict[str, Any]) -> None:
             "ram_available_mb must be between zero and ram_total_mb",
         )
 
+    active_tasks = payload.get("active_tasks")
+    if active_tasks is not None and (
+        isinstance(active_tasks, bool)
+        or not isinstance(active_tasks, int)
+        or active_tasks < 0
+    ):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "active_tasks must be a non-negative integer",
+        )
+
     timestamp = payload["timestamp"]
 
     if not isinstance(timestamp, str) or not timestamp.strip():
@@ -297,6 +308,43 @@ def _validate_resource_update_payload(payload: dict[str, Any]) -> None:
         raise ProtocolValidationError(
             ErrorCode.INVALID_PAYLOAD,
             "timestamp must include a timezone",
+        )
+
+
+def _validate_peer_telemetry_payload(payload: dict[str, Any]) -> None:
+    """Validate optional peer telemetry carried by PING and PONG messages."""
+    tcp_port = payload.get("tcp_port")
+    if tcp_port is not None and (
+        isinstance(tcp_port, bool)
+        or not isinstance(tcp_port, int)
+        or not 1 <= tcp_port <= 65535
+    ):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "tcp_port must be an integer between 1 and 65535",
+        )
+
+    cpu_percent = payload.get("cpu_percent")
+    if cpu_percent is not None and (
+        not isinstance(cpu_percent, (int, float))
+        or isinstance(cpu_percent, bool)
+        or not math.isfinite(cpu_percent)
+        or not 0 <= cpu_percent <= 100
+    ):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "cpu_percent must be a finite number between 0 and 100",
+        )
+
+    active_tasks = payload.get("active_tasks")
+    if active_tasks is not None and (
+        isinstance(active_tasks, bool)
+        or not isinstance(active_tasks, int)
+        or active_tasks < 0
+    ):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_PAYLOAD,
+            "active_tasks must be a non-negative integer",
         )
 
 
@@ -356,6 +404,8 @@ def validate_message(message: Message) -> None:
 
     if message_type == MessageType.RESOURCE_UPDATE.value:
         _validate_resource_update_payload(message.payload)
+    elif message_type in (MessageType.PING.value, MessageType.PONG.value):
+        _validate_peer_telemetry_payload(message.payload)
     elif message_type == MessageType.FIND_NODE.value:
         _validate_find_node_payload(message.payload)
     elif message_type == MessageType.NODES.value:

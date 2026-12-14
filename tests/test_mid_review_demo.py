@@ -1,4 +1,5 @@
 """Tests for the mid-review ML/math function demonstration."""
+
 from __future__ import annotations
 
 import importlib.util

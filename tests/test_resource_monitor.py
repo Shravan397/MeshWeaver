@@ -1,4 +1,3 @@
-
 """Tests for MeshWeaver resource monitoring."""
 
 import asyncio
@@ -39,41 +38,31 @@ def test_monitor_rejects_non_finite_interval(interval: float) -> None:
 
 
 def test_cpu_percentage_calculation() -> None:
-    result = ResourceMonitor._calculate_cpu_percent(
-        100, 200, 125, 300
-    )
+    result = ResourceMonitor._calculate_cpu_percent(100, 200, 125, 300)
 
     assert result == 75.0
 
 
 def test_cpu_percentage_can_be_zero() -> None:
-    result = ResourceMonitor._calculate_cpu_percent(
-        100, 200, 200, 300
-    )
+    result = ResourceMonitor._calculate_cpu_percent(100, 200, 200, 300)
 
     assert result == 0.0
 
 
 def test_cpu_percentage_can_be_one_hundred() -> None:
-    result = ResourceMonitor._calculate_cpu_percent(
-        100, 200, 100, 300
-    )
+    result = ResourceMonitor._calculate_cpu_percent(100, 200, 100, 300)
 
     assert result == 100.0
 
 
 def test_cpu_calculation_rejects_unchanged_counters() -> None:
     with pytest.raises(ResourceMonitorError):
-        ResourceMonitor._calculate_cpu_percent(
-            100, 200, 100, 200
-        )
+        ResourceMonitor._calculate_cpu_percent(100, 200, 100, 200)
 
 
 def test_cpu_calculation_rejects_invalid_idle_delta() -> None:
     with pytest.raises(ResourceMonitorError):
-        ResourceMonitor._calculate_cpu_percent(
-            100, 200, 250, 300
-        )
+        ResourceMonitor._calculate_cpu_percent(100, 200, 250, 300)
 
 
 def test_snapshot_contains_expected_fields() -> None:
@@ -194,9 +183,7 @@ def test_linux_cpu_parser_excludes_guest_counters() -> None:
 
 def test_linux_memory_parser_returns_bytes() -> None:
     memory_data = (
-        "MemTotal:       16384 kB\n"
-        "MemFree:         4096 kB\n"
-        "MemAvailable:    8192 kB\n"
+        "MemTotal:       16384 kB\nMemFree:         4096 kB\nMemAvailable:    8192 kB\n"
     )
 
     with patch(

@@ -28,14 +28,14 @@
 - The task executor prefers TCP when a peer TCP endpoint is known.
 - If a TCP send fails, the task is reset and requeued for a later dispatch attempt. It is not immediately retried over UDP.
 - The default TCP listen port is `0`; the operating system assigns an available port, which the runtime advertises through heartbeat information.
-- TCP ingress performs registry and observed-IP checks, but these are not cryptographic peer authentication.
-- Incoming resource updates validate known peer and observed UDP endpoint information.
-- The UDP task-assignment path still requires a complete trusted-peer authorization boundary.
-- DHT logic currently lives in `network/dht.py`; the proposed DHT package split is future work.
-- Resource sampling and update orchestration still includes logic in the runtime entry point; a separate gossip module is not yet present.
-- TLS, cryptographic peer authentication and message signatures are not implemented.
+- HMAC-SHA256 protects configured serialized task assignments and results; normal UDP traffic is not HMAC-authenticated.
+- Optional TCP mutual TLS validates peer certificates against a configured CA.
+- TCP and UDP serialized-task ingress requires an explicit trusted-peer allowlist and shared key.
+- HMAC is symmetric authentication, not asymmetric signing, and cloudpickle is not a secure execution sandbox.
+- DHT logic currently lives in `network/dht.py`.
+- Resource sampling and update orchestration include logic in the runtime entry point.
 - Peer and task state are primarily in-memory.
-- Serialized callable execution is supported for trusted peers only; the runtime does not cryptographically authenticate peers or isolate deserialized code.
+- Serialized callable execution is supported for trusted peers only.
 
 ## Requirements
 
@@ -96,12 +96,35 @@ python -m scripts.mid_review_demo --nodes 10 --timeout 25
 
 The demo is a controlled local demonstration. Its callable serialization checks should not be confused with completed, secure, arbitrary-code execution or multi-host production readiness.
 
+## Ten-node Windows demonstration
+
+From the repository root:
+
+```bat
+LAUNCH_MESHWEAVER_10_NODES.cmd
+```
+
+This launcher opens ten separate CMD windows for ten independent `python -m meshweaver`
+processes. It assigns unique UDP ports and starts each worker behind Node 01's bootstrap
+endpoint.
+
+For an unattended black-box cluster check:
+
+```bat
+.venv\Scripts\python.exe scripts\dev\run_meshweaver_cluster_acceptance.py --nodes 10 --timeout 90 --failure-observation 8
+```
+
 ## Documentation
 
 - [Architecture](docs/architecture.md) — current module responsibilities and runtime flow.
 - [Development guide](docs/development.md) — setup, checks and contribution workflow.
 - [Operations guide](docs/OPERATIONS_GUIDE.md) — starting and operating nodes.
 - [Mid-review guide](docs/MID_REVIEW.md) — local network and serialization demonstration.
+- [Security guide](docs/SECURITY.md) — HMAC, replay protection, authorization and TLS.
+- [Final 10-node demo](docs/FINAL_10_NODE_DEMO.md) — live demonstration procedure.
+- [Final report](MESHWEAVER_FINAL_REPORT.md) — company delivery summary.
+- [Operating manual](HOW_TO_RUN_MESHWEAVER.md) — setup and exact demo commands.
+- [Requirement audit](docs/PROJECT_REQUIREMENT_AUDIT.md) — specification evidence matrix.
 - [Progress records](docs/progress/README.md) — milestone reports.
 
 ## Security warning

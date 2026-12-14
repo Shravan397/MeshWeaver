@@ -502,10 +502,7 @@ class KademliaDHT:
         if isinstance(record.node_id, str):
             existing_reg = self.registry.get_peer(record.node_id)
             if existing_reg is not None:
-                if (
-                    existing_reg.status == PeerStatus.ACTIVE
-                    and allow_unverified
-                ):
+                if existing_reg.status == PeerStatus.ACTIVE and allow_unverified:
                     record = replace(
                         existing_reg,
                         cpu_percent=(

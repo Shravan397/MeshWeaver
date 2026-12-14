@@ -1,5 +1,3 @@
-
-
 import pytest
 
 from meshweaver.config import NodeConfig
@@ -18,6 +16,7 @@ def test_valid_config_is_accepted() -> None:
     assert config.listen_port == 9000
     assert config.heartbeat_interval_seconds == 5.0
     assert config.heartbeat_timeout_seconds == 15.0
+    assert config.task_result_timeout_seconds == 30.0
     assert config.bootstrap_peers == [("127.0.0.1", 9001)]
 
 
@@ -45,6 +44,12 @@ def test_invalid_heartbeat_interval_is_rejected(interval: float) -> None:
 def test_invalid_heartbeat_timeout_is_rejected(timeout: float) -> None:
     with pytest.raises(ValueError, match="heartbeat_timeout_seconds"):
         NodeConfig(heartbeat_timeout_seconds=timeout)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), True])
+def test_invalid_task_result_timeout_is_rejected(timeout: float) -> None:
+    with pytest.raises(ValueError, match="task_result_timeout_seconds"):
+        NodeConfig(task_result_timeout_seconds=timeout)
 
 
 def test_empty_bootstrap_peer_list_is_supported() -> None:

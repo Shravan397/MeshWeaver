@@ -18,6 +18,37 @@ MessageHandler = Callable[
 WINERROR_CONNRESET = 10054
 
 
+async def _create_udp_socket(host: str, port: int) -> socket.socket:
+    """Create and configure the UDP socket before asyncio starts receiving."""
+    loop = asyncio.get_running_loop()
+    addresses = await loop.getaddrinfo(
+        host,
+        port,
+        type=socket.SOCK_DGRAM,
+    )
+    if not addresses:
+        raise OSError(f"Could not resolve UDP bind address {host!r}")
+
+    family, socktype, proto, _, address = addresses[0]
+    udp_socket = socket.socket(family, socktype, proto)
+
+    try:
+        udp_socket.setblocking(False)
+        if hasattr(socket, "SIO_UDP_CONNRESET"):
+            try:
+                # Windows Proactor does not re-arm recvfrom after an IOCP error.
+                udp_socket.ioctl(socket.SIO_UDP_CONNRESET, False)
+            except OSError:
+                logger.exception("Could not disable SIO_UDP_CONNRESET on UDP socket")
+                raise
+        udp_socket.bind(address)
+    except BaseException:
+        udp_socket.close()
+        raise
+
+    return udp_socket
+
+
 def is_recoverable_udp_error(exc: BaseException) -> bool:
     """Return True for transient UDP socket errors such as WinError 10054."""
     if isinstance(exc, ConnectionResetError):
@@ -76,10 +107,13 @@ class MeshWeaverUDPProtocol(asyncio.DatagramProtocol):
         """Called when a UDP error occurs; ignores transient ICMP resets."""
         if is_recoverable_udp_error(exc):
             self.recoverable_errors += 1
-            logger.debug(
-                "Ignored recoverable UDP socket error (peer unreachable/closed): %s",
-                exc,
-            )
+            if self.recoverable_errors == 1 or self.recoverable_errors % 100 == 0:
+                logger.warning(
+                    "Ignored recoverable UDP socket error "
+                    "(peer unreachable/closed; count=%d): %s",
+                    self.recoverable_errors,
+                    exc,
+                )
             return
 
         logger.error("UDP error: %s", exc)
@@ -102,20 +136,18 @@ async def start_udp_listener(
 ) -> tuple[asyncio.DatagramTransport, MeshWeaverUDPProtocol]:
     """Start an asynchronous UDP listener."""
     loop = asyncio.get_running_loop()
+    udp_socket = await _create_udp_socket(host, port)
 
-    transport, protocol = await loop.create_datagram_endpoint(
-        lambda: MeshWeaverUDPProtocol(
-            decoder=decoder,
-            message_handler=message_handler,
-        ),
-        local_addr=(host, port),
-    )
-
-    sock = transport.get_extra_info("socket")
-    if sock is not None and hasattr(socket, "SIO_UDP_CONNRESET"):
-        try:
-            sock.ioctl(socket.SIO_UDP_CONNRESET, False)
-        except OSError:
-            logger.debug("Could not disable SIO_UDP_CONNRESET on socket")
+    try:
+        transport, protocol = await loop.create_datagram_endpoint(
+            lambda: MeshWeaverUDPProtocol(
+                decoder=decoder,
+                message_handler=message_handler,
+            ),
+            sock=udp_socket,
+        )
+    except BaseException:
+        udp_socket.close()
+        raise
 
     return transport, protocol  # type: ignore[return-value]

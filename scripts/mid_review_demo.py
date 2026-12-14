@@ -8,6 +8,7 @@ channel carries a cloudpickle-serialized ML/math callable for remote execution.
 This is a controlled localhost demonstration, not a production security model.
 Never deserialize cloudpickle payloads from untrusted peers.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -146,12 +147,14 @@ def _node_process(
         while not stop_event.is_set():
             now = time.monotonic()
             if now - last_announce >= DISCOVERY_INTERVAL:
-                announcement = json.dumps({
-                    "kind": "announce",
-                    "node_id": node_id,
-                    "host": "127.0.0.1",
-                    "tcp_port": tcp_port,
-                }).encode("utf-8")
+                announcement = json.dumps(
+                    {
+                        "kind": "announce",
+                        "node_id": node_id,
+                        "host": "127.0.0.1",
+                        "tcp_port": tcp_port,
+                    }
+                ).encode("utf-8")
                 discovery.sendto(announcement, (MULTICAST_GROUP, DISCOVERY_PORT))
                 last_announce = now
 
@@ -248,7 +251,7 @@ def run_audit(node_count: int = 10, timeout_seconds: float = 20.0) -> int:
             discovered[node_id] = {}
             process = context.Process(
                 target=_node_process,
-               args=(node_id, stop_event, event_queue),
+                args=(node_id, stop_event, event_queue),
                 name=node_id,
             )
             process.start()
@@ -347,11 +350,15 @@ def run_audit(node_count: int = 10, timeout_seconds: float = 20.0) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="MeshWeaver mid-review demo")
     parser.add_argument(
-        "--nodes", type=int, default=10,
+        "--nodes",
+        type=int,
+        default=10,
         help="number of local node processes (default: 10)",
     )
     parser.add_argument(
-        "--timeout", type=float, default=20.0,
+        "--timeout",
+        type=float,
+        default=20.0,
         help="discovery timeout in seconds",
     )
     args = parser.parse_args()

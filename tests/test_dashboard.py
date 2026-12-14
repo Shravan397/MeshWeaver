@@ -1,9 +1,9 @@
-
 import asyncio
 import ctypes
 import io
 import logging
 import sys
+import threading
 import time
 from collections import deque
 from enum import Enum
@@ -122,10 +122,13 @@ def test_display_handles_none_and_enum():
 
 def test_short_limits_long_values():
     assert dashboard._short("short") == "short"
-    assert dashboard._short(
-        "this-is-a-very-long-value",
-        10,
-    ) == "this-is..."
+    assert (
+        dashboard._short(
+            "this-is-a-very-long-value",
+            10,
+        )
+        == "this-is..."
+    )
 
     assert dashboard._short(None) == "N/A"
 
@@ -242,6 +245,19 @@ def test_render_dashboard_shows_task_result():
     assert "sum" in output
 
 
+def test_render_dashboard_retains_completed_task_worker():
+    objects = make_dashboard_objects()
+    objects["task_executor"].get_result = lambda task_id: (
+        {"worker_id": "worker-finished", "output": 60}
+        if task_id == "task-completed"
+        else None
+    )
+
+    output = dashboard.render_dashboard(**objects)
+
+    assert "worker-finished" in output
+
+
 def test_render_dashboard_shows_dht_information():
     objects = make_dashboard_objects()
 
@@ -309,10 +325,7 @@ def test_render_dashboard_handles_missing_tcp_address():
 def test_render_dashboard_limits_peer_rows():
     objects = make_dashboard_objects()
 
-    peers = [
-        make_peer(node_id=f"peer-{index}")
-        for index in range(15)
-    ]
+    peers = [make_peer(node_id=f"peer-{index}") for index in range(15)]
 
     objects["peer_registry"] = SimpleNamespace(
         get_all_peers=lambda: peers,
@@ -461,6 +474,50 @@ def test_run_dashboard_refreshes_and_restores_cursor(
     assert "\033[?25l" in rendered
     assert "\033[?25h" in rendered
     assert rendered.count("\033[H\033[2J") >= 2
+
+
+def test_blocking_console_refresh_does_not_block_event_loop(monkeypatch):
+    objects = make_dashboard_objects()
+    output = InteractiveOutput()
+    refresh_started = threading.Event()
+    refresh_finished = threading.Event()
+
+    def slow_console_clear(_command):
+        refresh_started.set()
+        time.sleep(0.2)
+        refresh_finished.set()
+
+    monkeypatch.setattr(dashboard.sys, "platform", "win32")
+    monkeypatch.setattr(dashboard.sys, "stdout", output)
+    monkeypatch.setattr(
+        dashboard,
+        "_enable_windows_virtual_terminal",
+        lambda _stdout: None,
+    )
+    monkeypatch.setattr(dashboard.os, "system", slow_console_clear)
+
+    async def run_test():
+        task = asyncio.create_task(
+            dashboard.run_dashboard(
+                **objects,
+                refresh_interval=1.0,
+            )
+        )
+        try:
+            assert await asyncio.to_thread(refresh_started.wait, 1.0)
+            loop = asyncio.get_running_loop()
+            tick = asyncio.Event()
+            loop.call_later(0.01, tick.set)
+            started = loop.time()
+            await asyncio.wait_for(tick.wait(), timeout=0.1)
+            assert loop.time() - started < 0.1
+            assert await asyncio.to_thread(refresh_finished.wait, 1.0)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run_test())
 
 
 def test_run_dashboard_restores_logging_handler_levels(
