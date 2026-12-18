@@ -20,7 +20,11 @@ class MessageType(str, Enum):
     PING = "PING"
     PONG = "PONG"
     TASK_ASSIGN = "TASK_ASSIGN"
+    TASK_ACCEPT = "TASK_ACCEPT"
     TASK_RESULT = "TASK_RESULT"
+    TASK_CANCEL = "TASK_CANCEL"
+    NODE_LEAVE = "NODE_LEAVE"
+    PEER_ANNOUNCE = "PEER_ANNOUNCE"
     ERROR = "ERROR"
     RESOURCE_UPDATE = "RESOURCE_UPDATE"
     FIND_NODE = "FIND_NODE"
@@ -73,6 +77,8 @@ class Message:
     message_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: float = field(default_factory=time.time)
     version: int = PROTOCOL_VERSION
+    correlation_id: str | None = None
+    recipient_id: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.type, str) and not isinstance(self.type, MessageType):
@@ -89,7 +95,7 @@ class Message:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the message into a JSON-compatible dictionary."""
-        return {
+        data: dict[str, Any] = {
             "version": self.version,
             "type": (
                 self.type.value if isinstance(self.type, MessageType) else self.type
@@ -99,6 +105,11 @@ class Message:
             "timestamp": self.timestamp,
             "payload": self.payload,
         }
+        if self.correlation_id is not None:
+            data["correlation_id"] = self.correlation_id
+        if self.recipient_id is not None:
+            data["recipient_id"] = self.recipient_id
+        return data
 
 
 def _validate_dht_node_id(value: Any, field_name: str) -> None:
@@ -536,6 +547,20 @@ def decode_message(data: bytes) -> Message:
             "type must be a string",
         )
 
+    correlation_id = content.get("correlation_id")
+    if correlation_id is not None and not isinstance(correlation_id, str):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "correlation_id must be a string",
+        )
+
+    recipient_id = content.get("recipient_id")
+    if recipient_id is not None and not isinstance(recipient_id, str):
+        raise ProtocolValidationError(
+            ErrorCode.INVALID_FIELD_TYPE,
+            "recipient_id must be a string",
+        )
+
     return Message(
         version=content["version"],
         type=content["type"],
@@ -543,4 +568,6 @@ def decode_message(data: bytes) -> Message:
         sender_id=content["sender_id"],
         timestamp=content["timestamp"],
         payload=content["payload"],
+        correlation_id=correlation_id,
+        recipient_id=recipient_id,
     )

@@ -1,6 +1,7 @@
 """Async TCP transport for MeshWeaver with optional mutual TLS."""
 
 import asyncio
+import hashlib
 import inspect
 import logging
 import ssl
@@ -85,6 +86,17 @@ class MeshWeaverTCPConnection:
             return str(address[0]), int(address[1])
         return None
 
+    @property
+    def peer_certificate_fingerprint(self) -> str | None:
+        """Return the SHA-256 fingerprint of the authenticated TLS peer cert."""
+        ssl_object = self.writer.get_extra_info("ssl_object")
+        if ssl_object is None:
+            return None
+        certificate_der = ssl_object.getpeercert(binary_form=True)
+        if not certificate_der:
+            return None
+        return hashlib.sha256(certificate_der).hexdigest()
+
     async def receive_message(self) -> Message:
         """Read and decode one length-prefixed message."""
         header = await self._read_exactly(HEADER_SIZE)
@@ -151,6 +163,7 @@ class MeshWeaverTCPServer:
         write_timeout: float = DEFAULT_WRITE_TIMEOUT,
         read_timeout: float | None = None,
         ssl_context: ssl.SSLContext | None = None,
+        max_connections: int = 128,
     ) -> None:
         if not isinstance(host, str) or not host.strip():
             raise ValueError("host must be a non-empty string")
@@ -185,6 +198,7 @@ class MeshWeaverTCPServer:
         self.write_timeout = write_timeout
         self.read_timeout = read_timeout
         self.ssl_context = ssl_context
+        self.max_connections = max(1, int(max_connections))
 
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
@@ -223,6 +237,18 @@ class MeshWeaverTCPServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         """Process multiple messages from one connected client."""
+        if len(self._writers) >= self.max_connections:
+            logger.warning(
+                "Rejecting TCP connection: active limit (%d) reached",
+                self.max_connections,
+            )
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, OSError):
+                pass
+            return
+
         self._writers.add(writer)
 
         connection = MeshWeaverTCPConnection(

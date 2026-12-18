@@ -1,15 +1,16 @@
 import argparse
 import asyncio
+import hmac
 import json
 import logging
 import os
+import sys
 import time
 from datetime import datetime, timezone
-from logging.handlers import QueueHandler, QueueListener
-from queue import SimpleQueue
 
-from .cli.dashboard import run_dashboard
-from .config import NodeConfig
+from .cli.commands import SUBCOMMANDS, run_subcommand
+from .config import CONFIGURATION_PROFILES, NodeConfig
+from .monitoring.gossip import ResourceGossipEngine
 from .monitoring.resource_monitor import (
     ResourceMonitor,
     ResourceMonitorError,
@@ -19,16 +20,14 @@ from .network.dht import KademliaDHT
 from .network.discovery import PeerDiscovery
 from .network.heartbeat import HeartbeatManager
 from .network.peer_registry import PeerRegistry, PeerStatus
-from .network.protocol import Message, decode_message, encode_message
+from .network.protocol import Message, encode_message
 from .network.tcp import (
     MeshWeaverTCPClient,
     MeshWeaverTCPConnection,
-    MeshWeaverTCPServer,
-    build_client_ssl_context,
-    build_server_ssl_context,
 )
-from .network.udp import start_udp_listener
 from .node import Node
+from .observability import EventLog, SecurityAuditTracker
+from .runtime import MeshWeaverRuntime
 from .security.replay import ReplayGuard
 from .security.signatures import sign_message, verify_message_signature
 from .security.task_authorization import authorize_serialized_peer
@@ -93,6 +92,8 @@ async def monitor_resource_usage(
     interval: float = 5.0,
     dht: KademliaDHT | None = None,
     task_executor: TaskExecutor | None = None,
+    gossip_engine: ResourceGossipEngine | None = None,
+    started_at: float | None = None,
 ) -> None:
     """Send the latest CPU and RAM snapshot to every active peer."""
     while True:
@@ -100,21 +101,43 @@ async def monitor_resource_usage(
             snapshot = resource_state["snapshot"]
 
             if snapshot is not None:
-                payload = {
-                    "cpu_percent": snapshot.cpu_percent,
-                    "ram_percent": snapshot.ram_percent,
-                    "ram_total_mb": snapshot.ram_total_mb,
-                    "ram_available_mb": snapshot.ram_available_mb,
-                    "timestamp": snapshot.timestamp,
-                }
-                if task_executor is not None:
-                    payload["active_tasks"] = task_executor.active_task_count
-
-                message = Message(
-                    type="RESOURCE_UPDATE",
-                    sender_id=node_id,
-                    payload=payload,
+                active_tasks = (
+                    task_executor.active_task_count
+                    if task_executor is not None
+                    else None
                 )
+                queued_tasks = (
+                    task_executor.task_queue.size() if task_executor is not None else 0
+                )
+                uptime_seconds = (
+                    max(0.0, time.time() - started_at)
+                    if started_at is not None
+                    else 0.0
+                )
+
+                if gossip_engine is not None:
+                    message = gossip_engine.build_local_update_message(
+                        snapshot,
+                        active_tasks=active_tasks or 0,
+                        queued_tasks=queued_tasks,
+                        uptime_seconds=uptime_seconds,
+                    )
+                else:
+                    payload = {
+                        "cpu_percent": snapshot.cpu_percent,
+                        "ram_percent": snapshot.ram_percent,
+                        "ram_total_mb": snapshot.ram_total_mb,
+                        "ram_available_mb": snapshot.ram_available_mb,
+                        "timestamp": snapshot.timestamp,
+                    }
+                    if active_tasks is not None:
+                        payload["active_tasks"] = active_tasks
+
+                    message = Message(
+                        type="RESOURCE_UPDATE",
+                        sender_id=node_id,
+                        payload=payload,
+                    )
 
                 encoded_message = encode_message(message)
                 active_peers = [
@@ -122,7 +145,6 @@ async def monitor_resource_usage(
                     for peer in peer_registry.get_all_peers(status=PeerStatus.ACTIVE)
                     if peer.node_id != node_id
                 ]
-                target_peers = []
                 dht_peer_ids: set[str] = set()
 
                 if dht is not None:
@@ -144,6 +166,8 @@ async def monitor_resource_usage(
                         encoded_message,
                         (peer.host, peer.port),
                     )
+                if gossip_engine is not None and target_peers:
+                    gossip_engine.updates_sent += len(target_peers)
 
         except asyncio.CancelledError:
             raise
@@ -179,9 +203,14 @@ async def dispatch_tasks_loop(
                 task, target_peer_id = dispatched
 
                 logging.info(
-                    "Dispatched task %s (%s) to peer %s on assignment attempt %d",
+                    "Dispatched task %s (%s) to peer %s",
                     task.task_id,
                     task.task_type,
+                    target_peer_id,
+                )
+                logging.info(
+                    "Task assignment %s: worker=%s attempt=%d",
+                    task.task_id,
                     target_peer_id,
                     task_executor._assignment_attempts.get(task.task_id, 0),
                 )
@@ -241,6 +270,7 @@ async def dht_lookup_loop(
     peer_registry: PeerRegistry | None = None,
     startup_ready: asyncio.Event | None = None,
     startup_timeout: float = 15.0,
+    event_log: EventLog | None = None,
 ) -> None:
     """Periodically synchronize peers and perform network-level DHT lookups."""
     first_pass = True
@@ -350,6 +380,14 @@ async def dht_lookup_loop(
                     result.discovered_count,
                     result.iterations,
                 )
+                if event_log is not None and result.discovered_count > 0:
+                    event_log.record(
+                        "dht",
+                        (
+                            f"DHT lookup discovered {result.discovered_count} peer(s) "
+                            f"across {result.iterations} iteration(s)"
+                        ),
+                    )
 
         except asyncio.CancelledError:
             raise
@@ -366,6 +404,7 @@ async def dht_lookup_loop(
 
 async def monitor_peer_status(
     peer_registry: PeerRegistry,
+    event_log: EventLog | None = None,
 ) -> None:
     """Log peer status changes detected in the registry."""
     previous_statuses: dict[str, str] = {}
@@ -398,6 +437,14 @@ async def monitor_peer_status(
                     previous_status,
                     current_status,
                 )
+                if event_log is not None:
+                    event_log.record(
+                        "reliability",
+                        f"Peer {peer.node_id} status: {previous_status} -> "
+                        f"{current_status}",
+                        level="WARNING" if current_status == "inactive" else "INFO",
+                        details={"peer_id": peer.node_id, "status": current_status},
+                    )
 
                 previous_statuses[peer.node_id] = current_status
 
@@ -408,6 +455,7 @@ def _verify_serialized_message(
     message: Message,
     config: NodeConfig | None,
     replay_guard: ReplayGuard | None,
+    security_audit: SecurityAuditTracker | None = None,
 ) -> bool:
     """Require a valid peer HMAC and reject stale/replayed serialized messages."""
     if config is None:
@@ -419,6 +467,10 @@ def _verify_serialized_message(
             message.type,
             message.sender_id,
         )
+        if security_audit is not None:
+            security_audit.record_signature_rejected(
+                message.sender_id, str(getattr(message.type, "value", message.type))
+            )
         return False
     if replay_guard is not None and not replay_guard.accept(message):
         logging.warning(
@@ -426,7 +478,15 @@ def _verify_serialized_message(
             message.type,
             message.sender_id,
         )
+        if security_audit is not None:
+            security_audit.record_replay_rejected(
+                message.sender_id, str(getattr(message.type, "value", message.type))
+            )
         return False
+    if security_audit is not None:
+        security_audit.record_signature_verified(
+            message.sender_id, str(getattr(message.type, "value", message.type))
+        )
     return True
 
 
@@ -460,6 +520,11 @@ async def _run_and_reply_task(
 ) -> None:
     """Execute an incoming TASK_ASSIGN and send back TASK_RESULT."""
     try:
+        logging.info(
+            "Task execution started for task %s on worker %s",
+            message.payload.get("task_id"),
+            task_executor.node_id,
+        )
         result_msg = await task_executor.execute_assigned_task(message)
         _sign_serialized_result(message, result_msg, config)
 
@@ -497,6 +562,9 @@ async def handle_tcp_message(
     udp_transport: asyncio.DatagramTransport,
     config: NodeConfig | None = None,
     replay_guard: ReplayGuard | None = None,
+    *,
+    event_log: EventLog | None = None,
+    security_audit: SecurityAuditTracker | None = None,
 ) -> None:
     """Validate and handle task messages received over TCP."""
     if message.sender_id == node.node_id:
@@ -511,6 +579,11 @@ async def handle_tcp_message(
             "Ignoring TCP message from unknown peer %s",
             message.sender_id,
         )
+        if security_audit is not None:
+            security_audit.record_unauthorized_rejected(
+                message.sender_id,
+                f"Rejected TCP message from unknown peer {message.sender_id}",
+            )
         return
 
     if remote_address is None or remote_address[0] != peer.host:
@@ -518,7 +591,42 @@ async def handle_tcp_message(
             "Ignoring TCP message from unexpected address for %s",
             message.sender_id,
         )
+        if security_audit is not None:
+            security_audit.record_unauthorized_rejected(
+                message.sender_id,
+                f"Rejected TCP message from unexpected address for {message.sender_id}",
+            )
         return
+
+    peer_fingerprint = getattr(
+        connection,
+        "peer_certificate_fingerprint",
+        None,
+    )
+    tls_configured = config is not None and config.tls_certfile is not None
+    if tls_configured or peer_fingerprint is not None:
+        expected_fingerprint = (
+            config.tls_peer_fingerprints.get(message.sender_id)
+            if config is not None
+            else None
+        )
+        if (
+            config is None
+            or expected_fingerprint is None
+            or not isinstance(peer_fingerprint, str)
+            or not hmac.compare_digest(expected_fingerprint, peer_fingerprint)
+        ):
+            logging.warning(
+                "Ignoring TLS message from %s with an unbound certificate identity",
+                message.sender_id,
+            )
+            if security_audit is not None:
+                security_audit.record_unauthorized_rejected(
+                    message.sender_id,
+                    "Rejected TLS message whose certificate fingerprint did not "
+                    f"match node identity {message.sender_id}",
+                )
+            return
 
     if (
         message.type == "TASK_ASSIGN"
@@ -535,8 +643,16 @@ async def handle_tcp_message(
                 "Rejected serialized TASK_ASSIGN from unauthorized TCP peer %s",
                 message.sender_id,
             )
+            if security_audit is not None:
+                security_audit.record_unauthorized_rejected(
+                    message.sender_id,
+                    "Rejected serialized TASK_ASSIGN from unauthorized TCP peer "
+                    f"{message.sender_id}",
+                )
             return
-        if not _verify_serialized_message(message, config, replay_guard):
+        if not _verify_serialized_message(
+            message, config, replay_guard, security_audit=security_audit
+        ):
             return
 
     if message.type == "TASK_RESULT" and task_executor.expects_serialized_result(
@@ -553,8 +669,16 @@ async def handle_tcp_message(
                 "Rejected serialized TASK_RESULT from unauthorized TCP peer %s",
                 message.sender_id,
             )
+            if security_audit is not None:
+                security_audit.record_unauthorized_rejected(
+                    message.sender_id,
+                    "Rejected serialized TASK_RESULT from unauthorized TCP peer "
+                    f"{message.sender_id}",
+                )
             return
-        if not _verify_serialized_message(message, config, replay_guard):
+        if not _verify_serialized_message(
+            message, config, replay_guard, security_audit=security_audit
+        ):
             return
 
     if message.type == "TASK_ASSIGN":
@@ -563,6 +687,22 @@ async def handle_tcp_message(
             message.sender_id,
             message.payload.get("task_id"),
         )
+        logging.info(
+            "Task execution started for task %s on worker %s",
+            message.payload.get("task_id"),
+            node.node_id,
+        )
+        if event_log is not None:
+            task_id = message.payload.get("task_id")
+            task_type = message.payload.get("task_type")
+            event_log.record(
+                "execution",
+                f"Executing task {task_id} ({task_type}) from {message.sender_id}",
+                details={
+                    "task_id": task_id,
+                    "sender_id": message.sender_id,
+                },
+            )
 
         result_msg = await task_executor.execute_assigned_task(message)
         _sign_serialized_result(message, result_msg, config)
@@ -597,7 +737,11 @@ async def handle_tcp_message(
 
         if accepted:
             result = task_executor.get_result(message.payload["task_id"])
-            result_text = repr(result.get("output")) if result is not None else "N/A"
+            result_text = (
+                repr(result.get("output", result.get("error")))
+                if result is not None
+                else "N/A"
+            )
             task = task_executor.task_queue.get_task(message.payload["task_id"])
             output = result.get("output") if result is not None else None
             if (
@@ -615,10 +759,11 @@ async def handle_tcp_message(
             elif len(result_text) > 240:
                 result_text = result_text[:237] + "..."
             logging.info(
-                "TCP TASK_RESULT accepted for task %s from %s on assignment "
-                "attempt %d (execution %.6fs): %s",
+                "TCP TASK_RESULT accepted for task %s from %s: status=%s, "
+                "assignment attempt %d (execution %.6fs): %s",
                 message.payload.get("task_id"),
                 message.sender_id,
+                message.payload.get("status", "UNKNOWN"),
                 message.payload.get("assignment_attempt", 0),
                 message.payload.get("execution_duration_seconds", 0.0),
                 result_text,
@@ -650,6 +795,10 @@ def handle_message(
     dht: KademliaDHT | None = None,
     config: NodeConfig | None = None,
     replay_guard: ReplayGuard | None = None,
+    *,
+    gossip_engine: ResourceGossipEngine | None = None,
+    event_log: EventLog | None = None,
+    security_audit: SecurityAuditTracker | None = None,
 ) -> None:
     """Handle incoming MeshWeaver messages."""
     if message.sender_id == node.node_id:
@@ -676,6 +825,12 @@ def handle_message(
                 addr[0],
                 addr[1],
             )
+            if security_audit is not None:
+                security_audit.record_unauthorized_rejected(
+                    message.sender_id,
+                    f"Rejected serialized UDP {message.type} from unexpected "
+                    f"endpoint {addr[0]}:{addr[1]}",
+                )
             return
 
         if not authorize_serialized_peer(
@@ -689,9 +844,17 @@ def handle_message(
                 message.type,
                 message.sender_id,
             )
+            if security_audit is not None:
+                security_audit.record_unauthorized_rejected(
+                    message.sender_id,
+                    f"Rejected serialized UDP {message.type} from unauthorized "
+                    f"peer {message.sender_id}",
+                )
             return
 
-        if not _verify_serialized_message(message, config, replay_guard):
+        if not _verify_serialized_message(
+            message, config, replay_guard, security_audit=security_audit
+        ):
             return
 
     if message.type in ("FIND_NODE", "NODES"):
@@ -704,6 +867,25 @@ def handle_message(
         else:
             logging.warning("Ignoring DHT message because DHT is not initialized.")
 
+        return
+
+    if message.type == "NODE_LEAVE":
+        peer = peer_registry.get_peer(message.sender_id)
+        if peer is not None and (peer.host, peer.port) == addr:
+            peer_registry.update_peer(
+                message.sender_id,
+                status=PeerStatus.INACTIVE,
+                refresh_last_seen=False,
+            )
+            if dht is not None:
+                dht.sync_from_registry()
+            logging.info("Peer %s announced graceful departure", message.sender_id)
+            if event_log is not None:
+                event_log.record(
+                    "discovery",
+                    f"Peer {message.sender_id} departed gracefully",
+                    level="WARNING",
+                )
         return
 
     if message.type in ("PING", "PONG"):
@@ -721,6 +903,12 @@ def handle_message(
             peer.host,
             peer.port,
         )
+        if event_log is not None:
+            event_log.record(
+                "discovery",
+                f"Peer {peer.node_id} active at {peer.host}:{peer.port}",
+                details={"peer_id": peer.node_id, "host": peer.host, "port": peer.port},
+            )
 
     if message.type == "PING":
         logging.info(
@@ -759,6 +947,43 @@ def handle_message(
             logging.info("PONG received; no matching heartbeat request was pending.")
 
     elif message.type == "RESOURCE_UPDATE":
+        if gossip_engine is not None:
+            outcome = gossip_engine.handle_resource_update(
+                message,
+                addr,
+                transport=transport,
+                dht=dht,
+            )
+            if not outcome.get("accepted"):
+                logging.debug(
+                    "RESOURCE_UPDATE from %s ignored (%s)",
+                    message.sender_id,
+                    outcome.get("reason"),
+                )
+                return
+            origin_id = str(outcome["origin_id"])
+            logging.info(
+                "Resource update from %s: CPU %.2f%%, RAM %.2f%%, "
+                "available %.2f MB / %.2f MB total, active tasks %d, timestamp %s",
+                origin_id,
+                message.payload["cpu_percent"],
+                message.payload["ram_percent"],
+                message.payload["ram_available_mb"],
+                message.payload["ram_total_mb"],
+                message.payload.get("active_tasks", 0),
+                message.payload["timestamp"],
+            )
+            if event_log is not None:
+                event_log.record(
+                    "gossip",
+                    (
+                        f"Resource update from {origin_id}: "
+                        f"CPU={message.payload['cpu_percent']}%, "
+                        f"RAM={message.payload['ram_percent']}%"
+                    ),
+                )
+            return
+
         peer = peer_registry.get_peer(message.sender_id)
 
         if peer is None:
@@ -829,10 +1054,15 @@ def handle_message(
         )
 
         logging.info(
-            "Resource update from %s: CPU %.2f%%, RAM %.2f%%",
+            "Resource update from %s: CPU %.2f%%, RAM %.2f%%, "
+            "available %.2f MB / %.2f MB total, active tasks %d, timestamp %s",
             message.sender_id,
             message.payload["cpu_percent"],
             message.payload["ram_percent"],
+            message.payload["ram_available_mb"],
+            message.payload["ram_total_mb"],
+            message.payload.get("active_tasks", 0),
+            raw_ts,
         )
 
     elif message.type == "TASK_ASSIGN" and task_executor is not None:
@@ -875,352 +1105,36 @@ async def run_node(
     send_ping: bool,
     initial_task: tuple[str, dict] | None = None,
     initial_tasks: list[tuple[str, dict]] | None = None,
+    web_dashboard_token: str | None = None,
+    web_dashboard_port: int = 8765,
 ) -> None:
     """Start a MeshWeaver node with discovery, monitoring, and task execution."""
-    started_at = time.time()
-    startup_ready = asyncio.Event()
-    runtime_log_file = os.environ.get("MESHWEAVER_LOG_FILE")
-    runtime_log_handler = None
-    runtime_log_listener = None
-    runtime_log_queue_handler = None
-    if runtime_log_file:
-        runtime_log_handler = logging.FileHandler(
-            runtime_log_file,
-            encoding="utf-8",
-        )
-        runtime_log_handler.setLevel(logging.INFO)
-        runtime_log_handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s: %(message)s")
-        )
-        runtime_log_queue_handler = QueueHandler(SimpleQueue())
-        runtime_log_queue_handler.setLevel(logging.INFO)
-        runtime_log_listener = QueueListener(
-            runtime_log_queue_handler.queue,
-            runtime_log_handler,
-            respect_handler_level=True,
-        )
-        logging.getLogger().addHandler(runtime_log_queue_handler)
-        runtime_log_listener.start()
+    combined_tasks = list(initial_tasks or [])
+    if initial_task is not None:
+        combined_tasks.insert(0, initial_task)
 
-    node = Node()
-    peer_registry = PeerRegistry()
-    discovery = PeerDiscovery(peer_registry)
-
-    resource_monitor = ResourceMonitor()
-
-    cpu_state: dict[str, float | None] = {"cpu_percent": None}
-
-    resource_state: dict[str, ResourceSnapshot | None] = {"snapshot": None}
-
-    transport = None
-    heartbeat_manager = None
-    task_executor = None
-
-    tcp_server: MeshWeaverTCPServer | None = None
-
-    # TLS is optional. NodeConfig validates that the certificate, private
-    # key, and CA file are either all supplied or all omitted.
-    tcp_server_ssl_context = None
-    tcp_client_ssl_context = None
-
-    if config.tls_certfile is not None:
-        tcp_server_ssl_context = build_server_ssl_context(
-            certfile=config.tls_certfile,
-            keyfile=config.tls_keyfile,
-            ca_file=config.tls_ca_file,
-        )
-        tcp_client_ssl_context = build_client_ssl_context(
-            certfile=config.tls_certfile,
-            keyfile=config.tls_keyfile,
-            ca_file=config.tls_ca_file,
-        )
-        logging.info("Mutual TLS is enabled for TCP task transport.")
-
-    # Preserve the original no-argument construction when TLS is disabled.
-    tcp_client = (
-        MeshWeaverTCPClient(ssl_context=tcp_client_ssl_context)
-        if tcp_client_ssl_context is not None
-        else MeshWeaverTCPClient()
+    runtime = MeshWeaverRuntime(
+        config,
+        send_ping=send_ping,
+        initial_tasks=combined_tasks,
+        web_dashboard_token=web_dashboard_token,
+        web_dashboard_port=web_dashboard_port,
+        enable_terminal_dashboard=True,
     )
-    dht: KademliaDHT | None = None
-
-    background_tasks: list[asyncio.Task] = []
-    replay_guard = ReplayGuard()
-
+    await runtime.start()
     try:
-        transport, _protocol = await start_udp_listener(
-            config.listen_host,
-            config.listen_port,
-            decoder=decode_message,
-            message_handler=lambda message, addr, udp_transport: (
-                handle_message(
-                    message,
-                    addr,
-                    udp_transport,
-                    node,
-                    discovery,
-                    heartbeat_manager,
-                    peer_registry,
-                    task_executor,
-                    dht,
-                    config,
-                    replay_guard,
-                )
-                if heartbeat_manager is not None
-                else None
-            ),
-        )
-
-        address = transport.get_extra_info("sockname")
-
-        loop = asyncio.get_running_loop()
-
-        heartbeat_transport = ThreadSafeUDPTransport(
-            loop,
-            transport,
-        )
-
-        dht = KademliaDHT(
-            local_node_id=node.node_id,
-            registry=peer_registry,
-            transport=transport,
-        )
-
-        discovery.attach_dht(dht)
-
-        logging.info("Kademlia DHT initialized.")
-
-        task_executor = TaskExecutor(
-            node_id=node.node_id,
-            transport=transport,
-            peer_registry=peer_registry,
-            config=config,
-            tcp_client=tcp_client,
-        )
-
-        tcp_server_options = {}
-        if tcp_server_ssl_context is not None:
-            tcp_server_options["ssl_context"] = tcp_server_ssl_context
-
-        tcp_server = MeshWeaverTCPServer(
-            config.listen_host,
-            config.tcp_listen_port,
-            lambda message, connection: handle_tcp_message(
-                message,
-                connection,
-                node,
-                peer_registry,
-                task_executor,
-                tcp_client,
-                transport,
-                config,
-                replay_guard,
-            ),
-            **tcp_server_options,
-        )
-
-        await tcp_server.start()
-
-        tcp_address = tcp_server.address
-        tcp_port = tcp_address[1]
-
-        logging.info(
-            "TCP task transport listening on %s:%s",
-            tcp_address[0],
-            tcp_port,
-        )
-
-        heartbeat_manager = HeartbeatManager(
-            node_id=node.node_id,
-            transport=heartbeat_transport,
-            peer_registry=peer_registry,
-            interval=config.heartbeat_interval_seconds,
-            timeout=config.heartbeat_timeout_seconds,
-            cpu_provider=lambda: cpu_state["cpu_percent"],
-            tcp_port=tcp_port,
-            active_tasks_provider=lambda: (
-                task_executor.active_task_count if task_executor is not None else 0
-            ),
-        )
-
-        if send_ping:
-            if not config.bootstrap_peers:
-                raise ValueError("A bootstrap peer is required when --ping is enabled.")
-
-            bootstrap_host, bootstrap_port = config.bootstrap_peers[0]
-
-            ping = Message(
-                type="PING",
-                sender_id=node.node_id,
-                payload={
-                    "target": f"{bootstrap_host}:{bootstrap_port}",
-                    "tcp_port": tcp_port,
-                },
-            )
-
-            transport.sendto(
-                encode_message(ping),
-                (bootstrap_host, bootstrap_port),
-            )
-
-            logging.info(
-                "Initial PING sent to %s:%s",
-                bootstrap_host,
-                bootstrap_port,
-            )
-
-        if initial_task is not None:
-            task_type, task_payload = initial_task
-
-            queued = await task_executor.submit_task(
-                task_type,
-                task_payload,
-            )
-
-            logging.info(
-                "Enqueued initial task %s (%s)",
-                queued.task_id,
-                queued.task_type,
-            )
-
-        if initial_tasks:
-            for task_type, task_payload in initial_tasks:
-                queued = await task_executor.submit_task(
-                    task_type,
-                    task_payload,
-                )
-                logging.info(
-                    "Enqueued initial task %s (%s)",
-                    queued.task_id,
-                    queued.task_type,
-                )
-
-        heartbeat_manager.start()
-
-        logging.info("Heartbeat manager started.")
-
-        background_tasks.extend(
-            [
-                asyncio.create_task(monitor_peer_status(peer_registry)),
-                asyncio.create_task(
-                    sample_cpu_loop(
-                        resource_monitor,
-                        cpu_state,
-                        resource_state,
-                    )
-                ),
-                asyncio.create_task(
-                    monitor_resource_usage(
-                        node.node_id,
-                        peer_registry,
-                        transport,
-                        resource_state,
-                        interval=config.heartbeat_interval_seconds,
-                        dht=dht,
-                        task_executor=task_executor,
-                    )
-                ),
-                asyncio.create_task(
-                    dispatch_tasks_loop(
-                        task_executor,
-                        startup_ready=startup_ready,
-                    )
-                ),
-            ]
-        )
-
-        background_tasks.append(
-            asyncio.create_task(
-                dht_lookup_loop(
-                    dht,
-                    node.node_id,
-                    config.heartbeat_interval_seconds,
-                    peer_registry=peer_registry,
-                    startup_ready=startup_ready,
-                    startup_timeout=config.heartbeat_timeout_seconds,
-                )
-            )
-        )
-
-        if config.bootstrap_peers:
-            background_tasks.append(
-                asyncio.create_task(
-                    probe_bootstrap_peers_loop(
-                        node,
-                        transport,
-                        peer_registry,
-                        config.bootstrap_peers,
-                        config.heartbeat_interval_seconds,
-                        tcp_port=tcp_port,
-                    )
-                )
-            )
-
-        logging.info(
-            "Peer status, CPU/RAM monitoring, task dispatcher, and DHT lookup started."
-        )
-
-        background_tasks.append(
-            asyncio.create_task(
-                run_dashboard(
-                    node=node,
-                    config=config,
-                    peer_registry=peer_registry,
-                    cpu_state=cpu_state,
-                    resource_state=resource_state,
-                    dht=dht,
-                    task_executor=task_executor,
-                    udp_address=address,
-                    tcp_server=tcp_server,
-                    started_at=started_at,
-                )
-            )
-        )
-
         await asyncio.Event().wait()
-
     finally:
-        if heartbeat_manager is not None:
-            heartbeat_manager.stop()
-            logging.info("Heartbeat manager stopped.")
-
-        for task in background_tasks:
-            task.cancel()
-
-        for task in background_tasks:
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                logging.exception("Background task failed during shutdown.")
-
-        if tcp_server is not None:
-            try:
-                await tcp_server.close()
-                logging.info("TCP listener closed.")
-            except Exception:
-                logging.exception("Error closing TCP listener.")
-
-        if dht is not None:
-            dht.attach_transport(None)
-
-        if transport is not None:
-            transport.close()
-            logging.info("UDP listener closed.")
-
-        if runtime_log_queue_handler is not None:
-            logging.getLogger().removeHandler(runtime_log_queue_handler)
-        if runtime_log_listener is not None:
-            runtime_log_listener.stop()
-        if runtime_log_handler is not None:
-            runtime_log_handler.close()
-
+        await runtime.stop()
         print("\nMeshWeaver node stopped.")
 
 
-def main() -> None:
-    """Start the application."""
+def main(argv: list[str] | None = None) -> None:
+    """Start the application or execute a MeshWeaver CLI subcommand."""
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] in SUBCOMMANDS:
+        raise SystemExit(run_subcommand(args_list))
+
     parser = argparse.ArgumentParser(description="Start a MeshWeaver network node.")
 
     parser.add_argument(
@@ -1269,6 +1183,20 @@ def main() -> None:
         default="worker",
         help="Display role for this node (coordinator or worker).",
     )
+    parser.add_argument(
+        "--web-dashboard",
+        action="store_true",
+        help=(
+            "Enable the authenticated loopback browser dashboard. "
+            "Requires MESHWEAVER_DASHBOARD_TOKEN with at least 32 UTF-8 bytes."
+        ),
+    )
+    parser.add_argument(
+        "--dashboard-port",
+        type=int,
+        default=8765,
+        help="Loopback browser dashboard port (default: 8765).",
+    )
 
     parser.add_argument(
         "--trusted-serialized-peer",
@@ -1301,7 +1229,25 @@ def main() -> None:
         help="PEM CA bundle used to verify peer certificates.",
     )
 
-    args = parser.parse_args()
+    parser.add_argument(
+        "--profile",
+        choices=tuple(sorted(CONFIGURATION_PROFILES)),
+        default="development",
+        help="Deployment configuration profile (default: development).",
+    )
+
+    args = parser.parse_args(args_list)
+
+    dashboard_token = os.environ.get("MESHWEAVER_DASHBOARD_TOKEN")
+    if args.web_dashboard and (
+        dashboard_token is None or len(dashboard_token.encode("utf-8")) < 32
+    ):
+        parser.error(
+            "--web-dashboard requires MESHWEAVER_DASHBOARD_TOKEN "
+            "with at least 32 UTF-8 bytes."
+        )
+    if not 0 <= args.dashboard_port <= 65535:
+        parser.error("--dashboard-port must be between 0 and 65535.")
 
     trusted_serialized_peers: list[tuple[str, str, int]] = []
 
@@ -1369,7 +1315,8 @@ def main() -> None:
         peer_signing_keys = loaded_keys
 
     try:
-        config = NodeConfig(
+        config = NodeConfig.from_profile(
+            args.profile,
             listen_host=args.host,
             listen_port=args.port,
             bootstrap_peers=(
@@ -1394,6 +1341,8 @@ def main() -> None:
                 config,
                 args.ping,
                 initial_tasks=initial_tasks,
+                web_dashboard_token=(dashboard_token if args.web_dashboard else None),
+                web_dashboard_port=args.dashboard_port,
             )
         )
 

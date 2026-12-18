@@ -1,0 +1,1701 @@
+{
+  "metadata": {
+    "generated_at": "2026-12-18T21:35:17.698312+05:30",
+    "python_version": "3.13.5 (tags/v3.13.5:6cb20a2, Jun 11 2025, 16:15:46) [MSC v.1943 64 bit (AMD64)]",
+    "branch": "shravan-work",
+    "commit": "daccb8b328ee4482793f7e93160687fb5cfa52fb",
+    "log_dir": "retained outside repository (not included)",
+    "report_dir": "reports/cluster_verification",
+    "verifier": "scripts/dev/verify_10_node_cluster.py",
+    "regression_tests": "NOT RUN by live verifier; run separately",
+    "json_report": "reports/cluster_verification/meshweaver-10-node-verification-20261218-213653.json",
+    "markdown_report": "reports/cluster_verification/meshweaver-10-node-verification-20261218-213653.md"
+  },
+  "overall_status": "FAIL",
+  "startup": {
+    "status": "PASS",
+    "nodes": [
+      {
+        "process": "node-01-bootstrap",
+        "pid": 1524,
+        "udp_port": 63027,
+        "node_id": "node-af3bb639",
+        "tcp_port": 52012,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-02-worker",
+        "pid": 16404,
+        "udp_port": 63028,
+        "node_id": "node-d7d70549",
+        "tcp_port": 52015,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-03-worker",
+        "pid": 23732,
+        "udp_port": 63029,
+        "node_id": "node-585f50d4",
+        "tcp_port": 52018,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-04-worker",
+        "pid": 30644,
+        "udp_port": 63030,
+        "node_id": "node-be3427d9",
+        "tcp_port": 52021,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-05-worker",
+        "pid": 27228,
+        "udp_port": 63031,
+        "node_id": "node-4885417f",
+        "tcp_port": 52024,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-06-worker",
+        "pid": 22964,
+        "udp_port": 63032,
+        "node_id": "node-b382867e",
+        "tcp_port": 52027,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-07-worker",
+        "pid": 15964,
+        "udp_port": 63033,
+        "node_id": "node-8b5bafd1",
+        "tcp_port": 52030,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-08-worker",
+        "pid": 28792,
+        "udp_port": 63034,
+        "node_id": "node-fc79a263",
+        "tcp_port": 52033,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-09-worker",
+        "pid": 32356,
+        "udp_port": 63035,
+        "node_id": "node-928323ff",
+        "tcp_port": 52039,
+        "independent_process": true,
+        "tcp_listener": true
+      },
+      {
+        "process": "node-10-worker",
+        "pid": 14604,
+        "udp_port": 63036,
+        "node_id": "node-d4307831",
+        "tcp_port": 52046,
+        "independent_process": true,
+        "tcp_listener": true
+      }
+    ],
+    "summary": "10 independent processes; 10 unique identities; 10 UDP and 10 TCP ports"
+  },
+  "peer_discovery": {
+    "status": "PASS",
+    "nodes": [
+      {
+        "node_id": "node-af3bb639",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-d7d70549",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-585f50d4",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-be3427d9",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-4885417f",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-b382867e",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-8b5bafd1",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-fc79a263",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549"
+        ]
+      },
+      {
+        "node_id": "node-928323ff",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d4307831",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      },
+      {
+        "node_id": "node-d4307831",
+        "direct_find_node_peer_count": 9,
+        "internal_dht_max_peer_count": 10,
+        "discovered_peer_count": 9,
+        "peer_ids": [
+          "node-4885417f",
+          "node-585f50d4",
+          "node-8b5bafd1",
+          "node-928323ff",
+          "node-af3bb639",
+          "node-b382867e",
+          "node-be3427d9",
+          "node-d7d70549",
+          "node-fc79a263"
+        ]
+      }
+    ],
+    "full_convergence": true,
+    "isolated_nodes": [],
+    "summary": "90 direct FIND_NODE entries and 100 internal DHT routing entries observed; isolated=0; direct N-1 views=10/10"
+  },
+  "heartbeat": {
+    "status": "PASS",
+    "nodes": [
+      {
+        "node_id": "node-af3bb639",
+        "process": "node-01-bootstrap",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-af3bb639"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-af3bb639",
+            "udp_port": 63027,
+            "tcp_port": 52012,
+            "cpu_percent": 58.9,
+            "active_tasks": 0,
+            "rtt_seconds": 0.005600099975708872
+          },
+          {
+            "node_id": "node-af3bb639",
+            "udp_port": 63027,
+            "tcp_port": 52012,
+            "cpu_percent": 58.9,
+            "active_tasks": 0,
+            "rtt_seconds": 0.00496190000558272
+          },
+          {
+            "node_id": "node-af3bb639",
+            "udp_port": 63027,
+            "tcp_port": 52012,
+            "cpu_percent": 58.9,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004614700039383024
+          }
+        ]
+      },
+      {
+        "node_id": "node-d7d70549",
+        "process": "node-02-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-d7d70549"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-d7d70549",
+            "udp_port": 63028,
+            "tcp_port": 52015,
+            "cpu_percent": 48.72,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004698499978985637
+          },
+          {
+            "node_id": "node-d7d70549",
+            "udp_port": 63028,
+            "tcp_port": 52015,
+            "cpu_percent": 48.72,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004832000005990267
+          },
+          {
+            "node_id": "node-d7d70549",
+            "udp_port": 63028,
+            "tcp_port": 52015,
+            "cpu_percent": 48.72,
+            "active_tasks": 0,
+            "rtt_seconds": 0.003715400001965463
+          }
+        ]
+      },
+      {
+        "node_id": "node-585f50d4",
+        "process": "node-03-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-585f50d4"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-585f50d4",
+            "udp_port": 63029,
+            "tcp_port": 52018,
+            "cpu_percent": 73.38,
+            "active_tasks": 0,
+            "rtt_seconds": 0.003813199989963323
+          },
+          {
+            "node_id": "node-585f50d4",
+            "udp_port": 63029,
+            "tcp_port": 52018,
+            "cpu_percent": 73.38,
+            "active_tasks": 0,
+            "rtt_seconds": 0.003028899955097586
+          },
+          {
+            "node_id": "node-585f50d4",
+            "udp_port": 63029,
+            "tcp_port": 52018,
+            "cpu_percent": 73.38,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0025548000121489167
+          }
+        ]
+      },
+      {
+        "node_id": "node-be3427d9",
+        "process": "node-04-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-be3427d9"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-be3427d9",
+            "udp_port": 63030,
+            "tcp_port": 52021,
+            "cpu_percent": 41.29,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0035710999509319663
+          },
+          {
+            "node_id": "node-be3427d9",
+            "udp_port": 63030,
+            "tcp_port": 52021,
+            "cpu_percent": 41.29,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0027874999796040356
+          },
+          {
+            "node_id": "node-be3427d9",
+            "udp_port": 63030,
+            "tcp_port": 52021,
+            "cpu_percent": 41.29,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0023324000067077577
+          }
+        ]
+      },
+      {
+        "node_id": "node-4885417f",
+        "process": "node-05-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-4885417f"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-4885417f",
+            "udp_port": 63031,
+            "tcp_port": 52024,
+            "cpu_percent": 45.51,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004237000015564263
+          },
+          {
+            "node_id": "node-4885417f",
+            "udp_port": 63031,
+            "tcp_port": 52024,
+            "cpu_percent": 45.51,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0024882000288926065
+          },
+          {
+            "node_id": "node-4885417f",
+            "udp_port": 63031,
+            "tcp_port": 52024,
+            "cpu_percent": 45.51,
+            "active_tasks": 0,
+            "rtt_seconds": 0.002004200010560453
+          }
+        ]
+      },
+      {
+        "node_id": "node-b382867e",
+        "process": "node-06-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-b382867e"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-b382867e",
+            "udp_port": 63032,
+            "tcp_port": 52027,
+            "cpu_percent": 70.83,
+            "active_tasks": 0,
+            "rtt_seconds": 0.005900799995288253
+          },
+          {
+            "node_id": "node-b382867e",
+            "udp_port": 63032,
+            "tcp_port": 52027,
+            "cpu_percent": 70.83,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0044015999883413315
+          },
+          {
+            "node_id": "node-b382867e",
+            "udp_port": 63032,
+            "tcp_port": 52027,
+            "cpu_percent": 70.83,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004325400048401207
+          }
+        ]
+      },
+      {
+        "node_id": "node-8b5bafd1",
+        "process": "node-07-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-8b5bafd1"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-8b5bafd1",
+            "udp_port": 63033,
+            "tcp_port": 52030,
+            "cpu_percent": 40.97,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004190200008451939
+          },
+          {
+            "node_id": "node-8b5bafd1",
+            "udp_port": 63033,
+            "tcp_port": 52030,
+            "cpu_percent": 40.97,
+            "active_tasks": 0,
+            "rtt_seconds": 0.003589100029785186
+          },
+          {
+            "node_id": "node-8b5bafd1",
+            "udp_port": 63033,
+            "tcp_port": 52030,
+            "cpu_percent": 40.97,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0034257000079378486
+          }
+        ]
+      },
+      {
+        "node_id": "node-fc79a263",
+        "process": "node-08-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-fc79a263"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-fc79a263",
+            "udp_port": 63034,
+            "tcp_port": 52033,
+            "cpu_percent": 45.86,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004829199984669685
+          },
+          {
+            "node_id": "node-fc79a263",
+            "udp_port": 63034,
+            "tcp_port": 52033,
+            "cpu_percent": 45.86,
+            "active_tasks": 0,
+            "rtt_seconds": 0.004689600027631968
+          },
+          {
+            "node_id": "node-fc79a263",
+            "udp_port": 63034,
+            "tcp_port": 52033,
+            "cpu_percent": 45.86,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0038659999845549464
+          }
+        ]
+      },
+      {
+        "node_id": "node-928323ff",
+        "process": "node-09-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-928323ff"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-928323ff",
+            "udp_port": 63035,
+            "tcp_port": 52039,
+            "cpu_percent": 72.37,
+            "active_tasks": 0,
+            "rtt_seconds": 0.007516199955716729
+          },
+          {
+            "node_id": "node-928323ff",
+            "udp_port": 63035,
+            "tcp_port": 52039,
+            "cpu_percent": 72.37,
+            "active_tasks": 0,
+            "rtt_seconds": 0.005272499984130263
+          },
+          {
+            "node_id": "node-928323ff",
+            "udp_port": 63035,
+            "tcp_port": 52039,
+            "cpu_percent": 72.37,
+            "active_tasks": 0,
+            "rtt_seconds": 0.006831299979239702
+          }
+        ]
+      },
+      {
+        "node_id": "node-d4307831",
+        "process": "node-10-worker",
+        "attempts": 3,
+        "successful_responses": 3,
+        "response_node_ids": [
+          "node-d4307831"
+        ],
+        "tcp_listener": true,
+        "samples": [
+          {
+            "node_id": "node-d4307831",
+            "udp_port": 63036,
+            "tcp_port": 52046,
+            "cpu_percent": 31.17,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0020759999752044678
+          },
+          {
+            "node_id": "node-d4307831",
+            "udp_port": 63036,
+            "tcp_port": 52046,
+            "cpu_percent": 31.17,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0016582999960519373
+          },
+          {
+            "node_id": "node-d4307831",
+            "udp_port": 63036,
+            "tcp_port": 52046,
+            "cpu_percent": 31.17,
+            "active_tasks": 0,
+            "rtt_seconds": 0.0018118000007234514
+          }
+        ]
+      }
+    ],
+    "summary": "30/30 repeated PING probes succeeded"
+  },
+  "gossip": {
+    "status": "PASS",
+    "nodes": [
+      {
+        "node_id": "node-af3bb639",
+        "received_update_count": 34,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.524567,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-d7d70549",
+        "received_update_count": 35,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 27,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.52506,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-585f50d4",
+        "received_update_count": 35,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.525498,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-be3427d9",
+        "received_update_count": 35,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.525909,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-4885417f",
+        "received_update_count": 35,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.526318,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-b382867e",
+        "received_update_count": 35,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.526721,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-8b5bafd1",
+        "received_update_count": 35,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.527142,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-fc79a263",
+        "received_update_count": 33,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-af3bb639",
+          "cpu_percent": 14.55,
+          "ram_percent": 74.67,
+          "ram_available_mb": 4070.71,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:43.084950+00:00",
+          "age_seconds": 0.920834,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-928323ff",
+        "received_update_count": 33,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.527893,
+          "fresh": true
+        }
+      },
+      {
+        "node_id": "node-d4307831",
+        "received_update_count": 29,
+        "distinct_reporting_peers": 9,
+        "fresh_update_count": 26,
+        "latest_update": {
+          "peer_id": "node-fc79a263",
+          "cpu_percent": 63.69,
+          "ram_percent": 74.89,
+          "ram_available_mb": 4035.26,
+          "ram_total_mb": 16068.7,
+          "active_tasks": 0,
+          "timestamp": "2026-12-18T16:05:41.478259+00:00",
+          "age_seconds": 2.528261,
+          "fresh": true
+        }
+      }
+    ],
+    "summary": "339 resource messages; latest CPU/RAM/available-memory/active-task metrics fresh on 10/10 nodes"
+  },
+  "task_execution": {
+    "status": "PASS",
+    "tasks": [
+      {
+        "task_id": "b17a1836-9033-4ac1-a3e6-5acebe2bc113",
+        "submitting_node": "node-af3bb639",
+        "task_type": "sum",
+        "assigned_worker": "node-4885417f",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-4885417f",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 6
+        },
+        "execution_duration_seconds": 0.001903,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "b16661d7-a8ab-4b20-be2c-8775b3f36063",
+        "submitting_node": "node-af3bb639",
+        "task_type": "bounded_compute",
+        "assigned_worker": "node-b382867e",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-b382867e",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "start": 0,
+          "end": 100000,
+          "sum_of_squares_plus_n": 333343333400000
+        },
+        "execution_duration_seconds": 0.017412,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "232d6c64-1606-4230-bfb1-aac160ea8b8e",
+        "submitting_node": "node-d7d70549",
+        "task_type": "sum",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 9
+        },
+        "execution_duration_seconds": 0.001046,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "00db3bf3-826e-47f4-82c1-77b17350cf6d",
+        "submitting_node": "node-d7d70549",
+        "task_type": "primes_up_to",
+        "assigned_worker": "node-8b5bafd1",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-8b5bafd1",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": "limit=10000, count=1229, first=2, last=9973",
+        "execution_duration_seconds": 0.002822,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "6c9cf198-eb2d-4682-89f5-378334eecfc7",
+        "submitting_node": "node-585f50d4",
+        "task_type": "sum",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 12
+        },
+        "execution_duration_seconds": 0.001331,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "c79d81df-885d-4b54-a142-70f6113ab5f3",
+        "submitting_node": "node-585f50d4",
+        "task_type": "delay",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "slept_seconds": 0.6
+        },
+        "execution_duration_seconds": 0.602354,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "3f4963e0-7c67-4265-9c16-4126067d7d0f",
+        "submitting_node": "node-be3427d9",
+        "task_type": "sum",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 15
+        },
+        "execution_duration_seconds": 0.001267,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "4a02bd4d-de56-4445-893b-b391a3029657",
+        "submitting_node": "node-be3427d9",
+        "task_type": "bounded_compute",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "start": 0,
+          "end": 100000,
+          "sum_of_squares_plus_n": 333343333400000
+        },
+        "execution_duration_seconds": 0.018545,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "2342a3d3-1f40-4f96-99b2-e2ba42818860",
+        "submitting_node": "node-4885417f",
+        "task_type": "sum",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 18
+        },
+        "execution_duration_seconds": 0.00078,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "302e23a4-a055-444e-a810-c9d991c8544d",
+        "submitting_node": "node-4885417f",
+        "task_type": "primes_up_to",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": "limit=10000, count=1229, first=2, last=9973",
+        "execution_duration_seconds": 0.003081,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "86e954df-b2b7-4261-98e7-b015628fe0d1",
+        "submitting_node": "node-b382867e",
+        "task_type": "sum",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 21
+        },
+        "execution_duration_seconds": 0.00106,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "a65d45af-8916-4170-a6ec-4acd436264df",
+        "submitting_node": "node-b382867e",
+        "task_type": "delay",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "slept_seconds": 0.6
+        },
+        "execution_duration_seconds": 0.602053,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "834ad57f-3eff-4326-bca0-6e9bf062149c",
+        "submitting_node": "node-8b5bafd1",
+        "task_type": "sum",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 24
+        },
+        "execution_duration_seconds": 0.001295,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "320731a6-e020-465e-b72d-a81d86b3f4fb",
+        "submitting_node": "node-8b5bafd1",
+        "task_type": "bounded_compute",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "start": 0,
+          "end": 100000,
+          "sum_of_squares_plus_n": 333343333400000
+        },
+        "execution_duration_seconds": 0.01071,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "68aa3e39-f724-4031-bfc9-8027131ab77f",
+        "submitting_node": "node-fc79a263",
+        "task_type": "sum",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 27
+        },
+        "execution_duration_seconds": 0.001088,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "d3f72655-32d1-452d-b84b-bd659828ea98",
+        "submitting_node": "node-fc79a263",
+        "task_type": "primes_up_to",
+        "assigned_worker": "node-be3427d9",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-be3427d9",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": "limit=10000, count=1229, first=2, last=9973",
+        "execution_duration_seconds": 0.001349,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "fc7c2157-e7d4-4cb1-ad73-1e4bb17ab402",
+        "submitting_node": "node-928323ff",
+        "task_type": "sum",
+        "assigned_worker": "node-4885417f",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-4885417f",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 30
+        },
+        "execution_duration_seconds": 0.001528,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "9bc7abe3-617f-4dd2-9cc9-50238ea6eeff",
+        "submitting_node": "node-928323ff",
+        "task_type": "delay",
+        "assigned_worker": "node-8b5bafd1",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-8b5bafd1",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "slept_seconds": 0.6
+        },
+        "execution_duration_seconds": 0.602312,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "98f3bf60-9259-4a75-a8f4-c5a18e14a3ad",
+        "submitting_node": "node-d4307831",
+        "task_type": "sum",
+        "assigned_worker": "node-8b5bafd1",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-8b5bafd1",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "sum": 33
+        },
+        "execution_duration_seconds": 0.001167,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      },
+      {
+        "task_id": "4736cd6e-1be9-47fc-b35a-a55a085a432e",
+        "submitting_node": "node-d4307831",
+        "task_type": "bounded_compute",
+        "assigned_worker": "node-af3bb639",
+        "attempts": 1,
+        "assignment_history": [
+          {
+            "worker_id": "node-af3bb639",
+            "attempt": 1
+          }
+        ],
+        "final_status": "COMPLETED",
+        "result": {
+          "start": 0,
+          "end": 100000,
+          "sum_of_squares_plus_n": 333343333400000
+        },
+        "execution_duration_seconds": 0.037802,
+        "error": null,
+        "remote_worker_execution_verified": true,
+        "result_valid": true
+      }
+    ],
+    "summary": "20/20 actual remote results validated"
+  },
+  "worker_distribution": {
+    "status": "PASS",
+    "counts": {
+      "node-4885417f": 2,
+      "node-8b5bafd1": 3,
+      "node-af3bb639": 7,
+      "node-b382867e": 1,
+      "node-be3427d9": 7
+    },
+    "distinct_workers": 5,
+    "task_count": 20,
+    "cpu_observations_by_node": {
+      "node-af3bb639": 58.9,
+      "node-d7d70549": 48.72,
+      "node-585f50d4": 73.38,
+      "node-be3427d9": 41.29,
+      "node-4885417f": 45.51,
+      "node-b382867e": 70.83,
+      "node-8b5bafd1": 40.97,
+      "node-fc79a263": 45.86,
+      "node-928323ff": 72.37,
+      "node-d4307831": 31.17
+    },
+    "summary": "5 workers received 20 validated tasks; counts reflect observed scheduling, not an equal-share target"
+  },
+  "worker_failure": {
+    "status": "PASS",
+    "tested": true,
+    "terminated_process": {
+      "process": "node-03-worker",
+      "pid": 23732,
+      "node_id": "node-585f50d4",
+      "during_task_id": "d0446ac3-3760-41c5-aa13-7d51f0459985"
+    },
+    "heartbeat_marked_inactive": true,
+    "orphan_requeue_observed": true,
+    "recovered_tasks": [
+      {
+        "task_id": "d0446ac3-3760-41c5-aa13-7d51f0459985",
+        "assignment_history": [
+          {
+            "worker_id": "node-585f50d4",
+            "attempt": 1
+          },
+          {
+            "worker_id": "node-8b5bafd1",
+            "attempt": 2
+          }
+        ],
+        "final_result": {
+          "worker_id": "node-8b5bafd1",
+          "status": "COMPLETED",
+          "attempt": 2,
+          "execution_duration_seconds": 10.002412,
+          "result": {
+            "slept_seconds": 10.0
+          }
+        },
+        "reassigned_from_victim": true
+      }
+    ],
+    "all_delay_results": [
+      {
+        "worker_id": "node-8b5bafd1",
+        "status": "COMPLETED",
+        "attempt": 2,
+        "execution_duration_seconds": 10.002412,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-928323ff",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.001674,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-b382867e",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.0025,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-fc79a263",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.001383,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-be3427d9",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.001925,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-8b5bafd1",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.001357,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-af3bb639",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.002236,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      },
+      {
+        "worker_id": "node-d4307831",
+        "status": "COMPLETED",
+        "attempt": 1,
+        "execution_duration_seconds": 10.001434,
+        "result": {
+          "slept_seconds": 10.0
+        }
+      }
+    ],
+    "summary": "Terminated PID 23732 while task d0446ac3-3760-41c5-aa13-7d51f0459985 was executing; heartbeat inactive=True, reassignment/result=True"
+  },
+  "bootstrap_failure": {
+    "status": "PASS",
+    "tested": true,
+    "terminated_bootstrap": {
+      "process": "node-01-bootstrap",
+      "pid": 1524,
+      "node_id": "node-af3bb639"
+    },
+    "survivor_pings": [
+      {
+        "node_id": "node-d7d70549",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-be3427d9",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-4885417f",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-b382867e",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-8b5bafd1",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-fc79a263",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-928323ff",
+        "responses": 2,
+        "expected_responses": 2
+      },
+      {
+        "node_id": "node-d4307831",
+        "responses": 2,
+        "expected_responses": 2
+      }
+    ],
+    "survivor_ping_checks_passed": true,
+    "late_joiner": {
+      "node_id": "node-74254118",
+      "udp_port": 63038,
+      "dht_peer_count": 9,
+      "task_id": "2d03a89b-9a69-4638-ba0c-9ca9bf63daf1",
+      "assigned_worker": "node-be3427d9",
+      "attempt": 1,
+      "status": "COMPLETED",
+      "result": {
+        "sum": 606
+      },
+      "remote_execution_verified": true,
+      "assignment_history": [
+        {
+          "worker_id": "node-be3427d9",
+          "attempt": 1
+        }
+      ]
+    },
+    "summary": "Bootstrap PID 1524 stopped; 16/16 survivor pings succeeded; late-join task result={'sum': 606}"
+  },
+  "dashboard": {
+    "status": "NOT TESTED",
+    "nodes": [
+      {
+        "node_id": "node-af3bb639",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-01-bootstrap",
+        "expected_node_id": "node-af3bb639",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-d7d70549",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-02-worker",
+        "expected_node_id": "node-d7d70549",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-585f50d4",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-03-worker",
+        "expected_node_id": "node-585f50d4",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-be3427d9",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-04-worker",
+        "expected_node_id": "node-be3427d9",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-4885417f",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-05-worker",
+        "expected_node_id": "node-4885417f",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-b382867e",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-06-worker",
+        "expected_node_id": "node-b382867e",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-8b5bafd1",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-07-worker",
+        "expected_node_id": "node-8b5bafd1",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-fc79a263",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-08-worker",
+        "expected_node_id": "node-fc79a263",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-928323ff",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-09-worker",
+        "expected_node_id": "node-928323ff",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      },
+      {
+        "node_id": "node-d4307831",
+        "peers": {
+          "active": "0",
+          "known": "0",
+          "inactive": "0"
+        },
+        "tasks": {
+          "pending": "2",
+          "running": "0",
+          "completed": "0",
+          "failed": "0"
+        },
+        "resources": {
+          "cpu_percent": null,
+          "ram_percent": null
+        },
+        "process": "node-10-worker",
+        "expected_node_id": "node-d4307831",
+        "identity_matches": true,
+        "captured_snapshot_count": 1
+      }
+    ],
+    "mode": "non-interactive subprocess log capture",
+    "dynamic_refresh_verified": false,
+    "summary": "The running application intentionally emits only one dashboard snapshot when stdout is redirected. Captured 10/10 startup identities; live refresh, fresh resource values, and state changes require the interactive launcher and were not verified by this run."
+  },
+  "errors": [],
+  "warnings": [
+    "Task retries may execute a function more than once; exactly-once execution is not claimed.",
+    "Dashboard dynamic refresh is NOT TESTED: verifier subprocesses use redirected stdout, which intentionally receives one startup snapshot."
+  ]
+}

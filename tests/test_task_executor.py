@@ -18,6 +18,7 @@ from meshweaver.network.protocol import (
 from meshweaver.network.udp import start_udp_listener
 from meshweaver.tasks.executor import TaskExecutor, execute_serialized_task
 from meshweaver.tasks.serializer import (
+    decode_base64,
     deserialize_result,
     encode_base64,
     generate_result_hash,
@@ -80,12 +81,26 @@ def test_default_handlers_support_demonstration_workloads() -> None:
                 },
             )
         )
+        delay = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "delay-1",
+                    "task_type": "delay",
+                    "payload": {"seconds": 0.01},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
 
         assert factorial.payload["output"] == {"factorial": 720}
         assert prime.payload["output"] == {"number": 29, "is_prime": True}
         assert primes.payload["output"]["count"] == 8
         assert primes.payload["output"]["primes"] == [2, 3, 5, 7, 11, 13, 17, 19]
         assert compute.payload["status"] == "COMPLETED"
+        assert delay.payload["output"] == {"slept_seconds": 0.01}
+        assert delay.payload["execution_duration_seconds"] >= 0.01
 
     asyncio.run(run_test())
 
@@ -154,6 +169,276 @@ def test_dispatch_selects_lowest_cpu_peer_and_completes_on_result() -> None:
 
         # A duplicate result must not complete or overwrite the task again.
         assert executor.handle_result_message(result_msg) is False
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_selects_worker_using_weighted_resource_score() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "worker-low-cpu-low-memory",
+            "127.0.0.1",
+            9101,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=5.0,
+            ram_percent=90.0,
+            ram_total_mb=1000.0,
+            ram_available_mb=50.0,
+        )
+        registry.register_peer(
+            "worker-higher-cpu-more-memory",
+            "127.0.0.1",
+            9102,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=25.0,
+            ram_percent=10.0,
+            ram_total_mb=10000.0,
+            ram_available_mb=9000.0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("echo", {"message": "weighted"})
+
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "worker-higher-cpu-more-memory"
+        decision = executor.scheduler_decisions[0]
+        assert decision["selected_worker_id"] == dispatched[1]
+        assert decision["selected_score"] is not None
+        scores = {score["node_id"]: score for score in decision["worker_scores"]}
+        assert (
+            scores["worker-low-cpu-low-memory"]["memory_availability_component"]
+            > scores["worker-higher-cpu-more-memory"]["memory_availability_component"]
+        )
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_accounts_for_worker_reported_active_tasks() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "worker-low-cpu-busy",
+            "127.0.0.1",
+            9101,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=5.0,
+            active_tasks=3,
+        )
+        registry.register_peer(
+            "worker-higher-cpu-idle",
+            "127.0.0.1",
+            9102,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=25.0,
+            active_tasks=0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("echo", {"message": "load"})
+
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "worker-higher-cpu-idle"
+
+    asyncio.run(run_test())
+
+
+def test_worker_rejects_assignment_when_concurrency_limit_is_reached() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+            config=NodeConfig(max_concurrent_tasks=1),
+        )
+
+        def assignment(task_id: str) -> Message:
+            return Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": task_id,
+                    "task_type": "delay",
+                    "payload": {"seconds": 0.2},
+                    "assignment_attempt": 1,
+                },
+            )
+
+        first_execution = asyncio.create_task(
+            executor.execute_assigned_task(assignment("task-running"))
+        )
+        for _ in range(20):
+            if executor.active_task_count == 1:
+                break
+            await asyncio.sleep(0.005)
+
+        assert executor.active_task_count == 1
+        rejected = await executor.execute_assigned_task(assignment("task-over-limit"))
+
+        assert rejected.payload["status"] == TaskStatus.FAILED.value
+        assert rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        assert executor.active_task_count == 1
+
+        serialized_rejected = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "serialized-over-limit",
+                    "task_type": "__serialized__",
+                    "payload": {},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        serialized_result = decode_base64(
+            serialized_rejected.payload["serialized_result"]
+        )
+        assert serialized_rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        assert serialized_rejected.payload["result_hash"] == generate_result_hash(
+            serialized_result
+        )
+        assert (
+            deserialize_result(serialized_result)["status"] == TaskStatus.FAILED.value
+        )
+
+        completed = await first_execution
+        assert completed.payload["status"] == TaskStatus.COMPLETED.value
+        assert executor.active_task_count == 0
+
+    asyncio.run(run_test())
+
+
+def test_worker_keeps_capacity_reserved_after_execution_cancellation() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+            config=NodeConfig(max_concurrent_tasks=1),
+        )
+        running = asyncio.create_task(
+            executor.execute_assigned_task(
+                Message(
+                    type=MessageType.TASK_ASSIGN,
+                    sender_id="node-coord",
+                    payload={
+                        "task_id": "cancelled-caller",
+                        "task_type": "delay",
+                        "payload": {"seconds": 0.2},
+                        "assignment_attempt": 1,
+                    },
+                )
+            )
+        )
+        for _ in range(20):
+            if executor.active_task_count == 1:
+                break
+            await asyncio.sleep(0.005)
+        assert executor.active_task_count == 1
+
+        running.cancel()
+        try:
+            await running
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Execution coroutine should propagate cancellation")
+
+        assert executor.active_task_count == 1
+        rejected = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "still-over-limit",
+                    "task_type": "delay",
+                    "payload": {"seconds": 0.01},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        assert rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        await asyncio.sleep(0.25)
+        assert executor.active_task_count == 0
+
+    asyncio.run(run_test())
+
+
+def test_worker_keeps_capacity_reserved_until_timed_out_thread_exits() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+            config=NodeConfig(max_concurrent_tasks=1),
+        )
+
+        def assignment(task_id: str, timeout: float | None = None) -> Message:
+            payload = {
+                "task_id": task_id,
+                "task_type": "delay",
+                "payload": {"seconds": 0.2},
+                "assignment_attempt": 1,
+            }
+            if timeout is not None:
+                payload["timeout_seconds"] = timeout
+            return Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload=payload,
+            )
+
+        timed_out = await executor.execute_assigned_task(
+            assignment("timed-out-task", timeout=0.02)
+        )
+        assert timed_out.payload["status"] == TaskStatus.FAILED.value
+        assert executor.active_task_count == 1
+
+        rejected = await executor.execute_assigned_task(assignment("task-over-limit"))
+        assert rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        assert executor.active_task_count == 1
+
+        await asyncio.sleep(0.25)
+        assert executor.active_task_count == 0
+
+    asyncio.run(run_test())
+
+
+def test_cancel_task_does_not_claim_to_cancel_an_assigned_task() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9103,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("echo", {"message": "remote"})
+        dispatched = await executor.dispatch_next()
+        assert dispatched is not None
+
+        assert executor.cancel_task(task.task_id) is False
+        assert task.status == TaskStatus.RUNNING
+
+        result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"message": "remote"},
+            },
+        )
+        assert executor.handle_result_message(result) is True
+        assert task.status == TaskStatus.COMPLETED
 
     asyncio.run(run_test())
 

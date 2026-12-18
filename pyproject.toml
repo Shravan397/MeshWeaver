@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "cryptography>=41.0",
     "pytest>=8.0",
     "ruff>=0.6",
 ]

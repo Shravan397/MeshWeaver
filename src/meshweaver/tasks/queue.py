@@ -1,7 +1,6 @@
 """Asynchronous task queue and task lookup."""
 
 import asyncio
-from dataclasses import replace
 
 from meshweaver.tasks.task import Task, TaskStatus
 
@@ -71,13 +70,15 @@ class TaskQueue:
     async def dequeue(self) -> Task | None:
         """Return the oldest pending task, or None if empty."""
         async with self._lock:
-            try:
-                task = self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return None
+            while True:
+                try:
+                    task = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return None
 
-            self._queued_ids.discard(task.task_id)
-            return task
+                self._queued_ids.discard(task.task_id)
+                if task.status == TaskStatus.PENDING:
+                    return task
 
     def get_task(self, task_id: str) -> Task | None:
         """Retrieve a task by its unique ID."""
@@ -88,7 +89,7 @@ class TaskQueue:
 
     def get_all_tasks(self) -> list[Task]:
         """Return detached snapshots of all tasks stored in the queue."""
-        return [replace(task) for task in self._tasks.values()]
+        return [task.snapshot() for task in self._tasks.values()]
 
     def size(self) -> int:
         """Return the number of tasks waiting for execution."""

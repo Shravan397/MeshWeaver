@@ -114,9 +114,31 @@ class MeshWeaverUDPProtocol(asyncio.DatagramProtocol):
                     self.recoverable_errors,
                     exc,
                 )
+            self._rearm_proactor_transport()
             return
 
         logger.error("UDP error: %s", exc)
+
+    def _rearm_proactor_transport(self) -> None:
+        """Re-arm Windows Proactor read/write loops after a recoverable UDP error."""
+        transport = self.transport
+        if transport is None or transport.is_closing():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if (
+            hasattr(transport, "_loop_reading")
+            and getattr(transport, "_read_fut", None) is None
+        ):
+            loop.call_soon(transport._loop_reading)
+        if (
+            hasattr(transport, "_loop_writing")
+            and getattr(transport, "_write_fut", None) is None
+            and getattr(transport, "_buffer", None)
+        ):
+            loop.call_soon(transport._loop_writing)
 
     def connection_lost(self, exc: Exception | None) -> None:
         """Called when the UDP connection is closed."""

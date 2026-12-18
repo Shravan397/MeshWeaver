@@ -1,5 +1,9 @@
 # MeshWeaver Security
 
+For the current security overview see the root [Security Guide](../SECURITY.md)
+and [Security Setup](../MESHWEAVER_SECURITY_SETUP.md). This page is retained as
+a concise summary of the relevant controls.
+
 ## Authentication
 
 Serialized task assignment and result messages are protected with HMAC-SHA256.
@@ -31,11 +35,16 @@ Optional TCP mutual TLS is enabled by supplying all of:
 - `--tls-keyfile`
 - `--tls-ca-file`
 
-The server and client verify configured peer certificates against the supplied CA.
+The server and client verify peer certificates against the supplied CA and keep
+hostname verification enabled. Each remote node ID must also have a configured
+SHA-256 certificate fingerprint pin; ingress rejects missing or mismatched
+pins. Use a distinct leaf certificate per node. The CLI TLS paths can be
+provided with a JSON `NodeConfig` file containing `tls_peer_fingerprints`.
 Keep private keys outside the repository and exclude them with `.gitignore`.
 
-TLS protects configured TCP connections only. It does not encrypt UDP or make
-UDP task traffic mutually authenticated.
+TLS protects configured TCP connections only; it does not encrypt UDP. HMAC
+applies to serialized task messages when configured, not general UDP control
+traffic.
 
 ## Serialized-code risk
 

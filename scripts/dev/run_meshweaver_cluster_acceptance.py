@@ -41,6 +41,7 @@ class NodeProcess:
     process: subprocess.Popen[bytes]
     log_path: Path
     log_handle: TextIO
+    verified_node_id: str | None = None
 
     def log_text(self) -> str:
         self.log_handle.flush()
@@ -81,8 +82,28 @@ def task_argument(index: int) -> str:
 
 
 def node_command(
-    python: str, udp_port: int, task_index: int, bootstrap_port: int | None
+    python: str,
+    udp_port: int,
+    task_index: int,
+    bootstrap_port: int | None,
+    initial_tasks: list[tuple[str, dict]] | None = None,
 ) -> list[str]:
+    tasks = (
+        initial_tasks
+        if initial_tasks is not None
+        else [
+            (
+                "sum",
+                {
+                    "numbers": [
+                        task_index,
+                        task_index + 1,
+                        task_index + 2,
+                    ]
+                },
+            )
+        ]
+    )
     command = [
         python,
         "-u",
@@ -92,9 +113,14 @@ def node_command(
         HOST,
         "--port",
         str(udp_port),
-        "--submit-task",
-        task_argument(task_index),
     ]
+    for task_type, payload in tasks:
+        command.extend(
+            [
+                "--submit-task",
+                f"{task_type}:{json.dumps(payload, separators=(',', ':'))}",
+            ]
+        )
     if bootstrap_port is not None:
         command.extend(
             [
@@ -115,11 +141,16 @@ def start_node(
     udp_port: int,
     task_index: int,
     bootstrap_port: int | None,
+    initial_tasks: list[tuple[str, dict]] | None = None,
+    extra_args: list[str] | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> NodeProcess:
     log_path = log_dir / f"{name}.log"
     log_handle = log_path.open("w", encoding="utf-8", buffering=1)
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    if extra_env:
+        env.update(extra_env)
     existing_pythonpath = env.get("PYTHONPATH")
     src_path = str(project_root / "src")
     env["PYTHONPATH"] = (
@@ -127,7 +158,15 @@ def start_node(
         if not existing_pythonpath
         else src_path + os.pathsep + existing_pythonpath
     )
-    command = node_command(sys.executable, udp_port, task_index, bootstrap_port)
+    command = node_command(
+        sys.executable,
+        udp_port,
+        task_index,
+        bootstrap_port,
+        initial_tasks=initial_tasks,
+    )
+    if extra_args:
+        command.extend(extra_args)
     process = subprocess.Popen(
         command,
         cwd=project_root,

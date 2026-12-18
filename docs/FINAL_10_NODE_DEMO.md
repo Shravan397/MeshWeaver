@@ -1,34 +1,17 @@
-# MeshWeaver Final 10-Node Demonstration
+# Final 10-Node Demonstration
 
-Run from the repository root on Windows:
+Use the current [Demonstration Guide](../DEMO_GUIDE.md) for the tested browser
+workflow and exact commands. This file supersedes an earlier demonstration
+checklist that described terminal-dashboard and live-failure observations not
+covered by the final acceptance run.
 
-```bat
-LAUNCH_MESHWEAVER_10_NODES.cmd
-```
+The latest December 18, 2026 verification started ten independent node
+processes and passed peer discovery, resource gossip, remote task execution,
+weighted scheduling, worker reassignment, bootstrap-loss survival, dashboard
+submissions, and WebSocket task completion. See the [Markdown report](../reports/cluster_verification/meshweaver-10-node-verification-20261218-230117.md),
+[JSON evidence](../reports/cluster_verification/meshweaver-10-node-verification-20261218-230117.json),
+and [Final Acceptance Report](../FINAL_ACCEPTANCE_REPORT.md).
 
-The launcher reserves ten distinct UDP ports, starts Node 01 as the bootstrap peer,
-then starts Nodes 02-10 through that bootstrap endpoint. It opens ten separate CMD
-windows, each running an independent `python -m meshweaver` process and dashboard.
-
-Wait for peer discovery and DHT lookups, then verify the live dashboards for:
-
-- ten process-specific node IDs;
-- distinct UDP ports and runtime-assigned TCP ports;
-- active peers in the peer registry;
-- heartbeat PING/PONG activity;
-- CPU/RAM samples and resource gossip;
-- pending, assigned, running and completed task states;
-- actual task result values.
-
-For a headless verification run:
-
-```bat
-.venv\Scripts\python.exe scripts\dev\run_meshweaver_cluster_acceptance.py --nodes 10 --timeout 90 --failure-observation 8
-```
-
-The acceptance run starts ten real processes and verifies cluster survival after one
-worker is terminated. Orphan reassignment requires the separate failover integration
-tests and should be described according to their observed output.
-
-Press Ctrl+C in the launcher console or close the launcher to terminate only the
-process trees it started. Node windows may also be closed individually.
+Interactive terminal-dashboard refresh remains **NOT TESTED**. Running-task
+remote cancellation is unsupported, and capacity rejections are not
+automatically retried.

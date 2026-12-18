@@ -435,6 +435,7 @@ class KademliaDHT:
         self.transport = transport
         self._pending_requests: dict[str, _PendingRequest] = {}
         self._registry_synced_ids: set[str] = set()
+        self._kv_store: dict[str, tuple[Any, float]] = {}
         self.routing_table = RoutingTable(local_node_id=self.local_node_id, k=k)
 
         self.sync_from_registry()
@@ -1167,3 +1168,30 @@ class KademliaDHT:
             iterations=iterations,
             network_queried=True,
         )
+
+    def store_value(self, key: str, value: Any) -> None:
+        """Store an eventual key-value entry in the local DHT metadata store."""
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("key must be a non-empty string")
+        self._kv_store[key] = (value, time.time())
+
+    def get_value(self, key: str) -> Any | None:
+        """Retrieve a value from the local DHT metadata store, or None."""
+        entry = self._kv_store.get(key)
+        return entry[0] if entry is not None else None
+
+    def list_stored_keys(self) -> list[str]:
+        """Return all keys stored in the local DHT metadata store."""
+        return sorted(self._kv_store.keys())
+
+    def prune_expired_peers(self, max_age_seconds: float) -> list[str]:
+        """Remove routing-table peers whose last_seen exceeds max_age_seconds."""
+        if max_age_seconds <= 0:
+            raise ValueError("max_age_seconds must be positive")
+        now = time.time()
+        removed: list[str] = []
+        for peer in self.routing_table.get_all_peers():
+            if now - peer.last_seen > max_age_seconds:
+                if self.routing_table.remove_peer(peer.node_id):
+                    removed.append(str(peer.node_id))
+        return removed

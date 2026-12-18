@@ -142,9 +142,12 @@ def open_node_window(
     bootstrap_port: int | None,
     submit_task: bool,
     log_file: Path,
+    web_dashboard_token: str | None = None,
+    web_dashboard_port: int = 8765,
 ) -> LaunchedNode:
     """Open one visible CMD window and start its MeshWeaver process."""
-    name = f"MeshWeaver Node {node_index:02d}"
+    role = "Coordinator" if node_index == 1 else "Worker"
+    name = f"MeshWeaver Node {node_index:02d} - {role}"
     arguments = build_node_arguments(
         python_executable,
         udp_port,
@@ -152,6 +155,10 @@ def open_node_window(
         bootstrap_port,
         submit_task,
     )
+    if node_index == 1 and web_dashboard_token:
+        arguments.extend(
+            ["--web-dashboard", "--dashboard-port", str(web_dashboard_port)]
+        )
     command_line = subprocess.list2cmdline(arguments)
     cmd_command = f'cmd.exe /d /s /k "title {name} && {command_line}"'
 
@@ -165,6 +172,8 @@ def open_node_window(
     )
     environment["PYTHONUNBUFFERED"] = "1"
     environment["MESHWEAVER_LOG_FILE"] = str(log_file)
+    if node_index == 1 and web_dashboard_token:
+        environment["MESHWEAVER_DASHBOARD_TOKEN"] = web_dashboard_token
 
     # Pass the raw command string so CMD receives its nested quotes unchanged.
     process = subprocess.Popen(
@@ -242,6 +251,22 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Start dashboards and peer networking without submitting demo sum tasks.",
     )
+    parser.add_argument(
+        "--web-dashboard",
+        action="store_true",
+        help="Enable the authenticated browser Control Center on Node 01.",
+    )
+    parser.add_argument(
+        "--dashboard-port",
+        type=int,
+        default=8765,
+        help="Browser Control Center port on Node 01 (default: 8765).",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not automatically launch the default web browser for --web-dashboard.",
+    )
     return parser.parse_args()
 
 
@@ -271,12 +296,24 @@ def main() -> int:
     ports = reserve_udp_ports(args.nodes)
     log_dir = Path(tempfile.mkdtemp(prefix="meshweaver-10-node-logs-"))
     launched: list[LaunchedNode] = []
+    web_token: str | None = None
+    if args.web_dashboard:
+        import secrets
+
+        web_token = os.environ.get("MESHWEAVER_DASHBOARD_TOKEN")
+        if not web_token or len(web_token.encode("utf-8")) < 32:
+            web_token = secrets.token_urlsafe(32)
 
     print("MESHWEAVER 10-NODE INTERACTIVE CLUSTER", flush=True)
     print(f"Project: {project_root}", flush=True)
     print(f"Python:  {python_executable}", flush=True)
     print(f"Nodes:   {args.nodes}", flush=True)
     print(f"Logs:    {log_dir}", flush=True)
+    if web_token:
+        print(
+            f"Web UI:  http://{HOST}:{args.dashboard_port}  (Token: {web_token})",
+            flush=True,
+        )
     task_mode = "disabled" if args.no_tasks else "one sum task per node"
     print(f"Tasks:   {task_mode}", flush=True)
     print("Starting node windows...", flush=True)
@@ -293,6 +330,8 @@ def main() -> int:
                 bootstrap_port,
                 submit_task=not args.no_tasks,
                 log_file=log_dir / f"node-{index:02d}.log",
+                web_dashboard_token=(web_token if index == 1 else None),
+                web_dashboard_port=args.dashboard_port,
             )
             launched.append(node)
             wait_for_node_start(udp_port, args.startup_timeout)
@@ -308,6 +347,16 @@ def main() -> int:
         write_session_file(launched)
 
         print("\nAll node processes have opened their own CMD dashboards.", flush=True)
+        if web_token:
+            dashboard_url = f"http://{HOST}:{args.dashboard_port}"
+            print("\n=== MESHWEAVER BROWSER CONTROL CENTER ===", flush=True)
+            print(f"URL:   {dashboard_url}", flush=True)
+            print(f"Token: {web_token}", flush=True)
+            print("=========================================\n", flush=True)
+            if not args.no_browser:
+                import webbrowser
+
+                webbrowser.open(dashboard_url)
         print(
             "Allow the peer registry and DHT to converge; the dashboards refresh "
             "continuously.",

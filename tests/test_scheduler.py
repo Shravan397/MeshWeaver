@@ -200,6 +200,29 @@ def test_task_ids_spread_burst_assignments_across_near_equal_cpu_peers():
     assert workers == {"worker-a", "worker-b", "worker-c"}
 
 
+def test_task_id_does_not_override_meaningful_cpu_difference():
+    peers = with_fresh_last_seen(
+        [
+            {
+                "node_id": "worker-a",
+                "status": "active",
+                "cpu_percent": 1,
+                "ram_available_mb": 1000,
+            },
+            {
+                "node_id": "worker-b",
+                "status": "active",
+                "cpu_percent": 20,
+                "ram_available_mb": 1000,
+            },
+        ]
+    )
+
+    for index in range(12):
+        result = select_best_peer_for_task(peers, task_id=f"task-{index}")
+        assert result["node_id"] == "worker-a"
+
+
 def test_rejects_negative_ram():
     peers = with_fresh_last_seen(
         [

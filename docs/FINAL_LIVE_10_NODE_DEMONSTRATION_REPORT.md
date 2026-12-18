@@ -1,5 +1,12 @@
 # Final Live Demonstration and Submission Readiness
 
+> **Historical report — superseded.** This report documents an earlier
+> degraded demonstration and its partial results. It is retained as historical
+> evidence, not as the current acceptance status. See the [latest Final
+> Acceptance Report](../FINAL_ACCEPTANCE_REPORT.md) and [December 18, 2026
+> cluster verification](../reports/cluster_verification/meshweaver-10-node-verification-20261218-230117.md)
+> for the current passing evidence.
+
 ## Outcome
 
 **Partial demonstration; final decentralized-network objective not met.** The
@@ -11,8 +18,8 @@ responses from any node although the node processes still owned their UDP and
 TCP sockets. Do not treat this run as proof of sustained live operation,
 multi-worker scheduling, or live failure recovery.
 
-Repository: `C:\D Drive\MeshWeaver`; branch: `shravan-work`. No commit or push was
-made. Existing modifications were preserved.
+Branch: `shravan-work`. No commit or push was made during this historical run.
+Existing modifications were preserved.
 
 ## Actual Visible Windows Demonstration
 
@@ -65,7 +72,7 @@ result only from its currently assigned peer and matching attempt.
 | Task ID | Origin node | Assigned worker | Attempts | Final status | Actual returned result | Observed dispatch-to-result |
 |---|---|---|---:|---|---|---:|
 | `9afa5ee2-9989-46ef-8bec-d2a5c86d7788` | `node-e164cc0f` | `node-408f6ab8` | 1 | COMPLETED | `factorial(20) = 2432902008176640000` | about 12 ms |
-| `a878be67-b2b0-441e-bce7-b3cb91776589` | `node-7a05fadc` | `node-408f6ab8` | 1 | COMPLETED | 168 primes through 1000, from 2 to 997; full array is in `C:\R_Temp\meshweaver-live-tasks-mgcdmcjw\origin-2.log` | under 10 ms observed |
+| `a878be67-b2b0-441e-bce7-b3cb91776589` | `node-7a05fadc` | `node-408f6ab8` | 1 | COMPLETED | 168 primes through 1000, from 2 to 997; full array omitted from this report | under 10 ms observed |
 | `65b8dd60-8978-4722-9b59-5c6b86cdddbb` | `node-37128c6e` | `node-408f6ab8` | 1 | COMPLETED | bounded computation for 1–5000: `41691670000` | about 16 ms |
 | `37e73d45-8bc0-478b-a29f-a9da3c42d7f7` | `node-203b34c0` | none | 0 observed | PENDING; no result | `MESHWEAVER` → `meshweaver` was enqueued but never dispatched | N/A |
 | `fd740816-45b9-4aef-b1ca-9675d9ff8390` | `node-8faa8822` | none | 0 observed | PENDING; no result | `sum([10,20,30])` was enqueued but never dispatched | N/A |
@@ -74,8 +81,8 @@ The three completed tasks were remote: each dispatch named
 `node-408f6ab8`, and the origin accepted the matching result. **They all ran on
 the same worker**, so the requested distribution across multiple workers was
 not demonstrated. The other two origins logged zero known peers and waited for
-an eligible peer. Per-origin logs are retained at
-`C:\R_Temp\meshweaver-live-tasks-mgcdmcjw`.
+an eligible peer. Per-origin process logs were retained outside the repository
+and are not included.
 
 After the three completions, another PING sweep received no PONG from any of
 the ten original endpoints. Process inspection still found their UDP and TCP
@@ -141,10 +148,11 @@ Final validation on this worktree:
   in-flight retry.
 - `python scripts/dev/run_release_readiness_audit.py`: **passed** — CLI,
   dependency consistency, secret exclusions, wheel contents, and entry point.
-  Wheel: `C:\R_Temp\meshweaver-release-wheelhouse-w8ewur3q\meshweaver-0.1.0-py3-none-any.whl`.
+  The wheel was built in a temporary directory outside the repository and is
+  not included.
 
-Headless acceptance logs are retained at
-`C:\R_Temp\meshweaver-cluster-acceptance-1yg5gw28`.
+Headless acceptance logs were retained outside the repository and are not
+included.
 
 ## Submission Readiness
 

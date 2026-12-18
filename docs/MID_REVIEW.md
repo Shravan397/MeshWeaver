@@ -1,5 +1,11 @@
 # MeshWeaver Mid-Project Review
 
+> **Historical demo guide — superseded for final delivery.** The expected
+> outputs below are acceptance targets for an earlier review, not results from
+> the latest run. Use the root [Demo Guide](../DEMO_GUIDE.md),
+> [Testing Guide](../TESTING.md), and [Final Acceptance Report](../FINAL_ACCEPTANCE_REPORT.md)
+> for current commands, evidence, and limitations.
+
 This guide covers the two requested demonstrations: a 10-process local network
 audit and remote execution of a serialized ML/math callable.
 

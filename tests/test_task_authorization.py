@@ -2,6 +2,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
+
 from meshweaver import __main__ as app
 from meshweaver.config import NodeConfig
 from meshweaver.network.protocol import Message
@@ -126,3 +128,46 @@ def test_tcp_rejects_untrusted_serialized_result_before_processing():
     )
 
     executor.handle_result_message.assert_not_called()
+
+
+@pytest.mark.parametrize("pins", [{}, {"remote-node": "a" * 64}])
+def test_tcp_rejects_tls_peer_without_matching_node_fingerprint(pins):
+    message = _security_message(
+        "TASK_ASSIGN",
+        {
+            "task_id": "identity-probe",
+            "task_type": "echo",
+            "payload": {"message": "must not execute"},
+            "assignment_attempt": 1,
+        },
+    )
+    executor = Mock()
+    executor.execute_assigned_task = AsyncMock()
+    audit = Mock()
+    connection = SimpleNamespace(
+        peer_address=("127.0.0.1", 50000),
+        peer_certificate_fingerprint="b" * 64,
+    )
+    config = NodeConfig(
+        tls_certfile="node.crt",
+        tls_keyfile="node.key",
+        tls_ca_file="ca.crt",
+        tls_peer_fingerprints=pins,
+    )
+
+    asyncio.run(
+        app.handle_tcp_message(
+            message,
+            connection,
+            SimpleNamespace(node_id="local-node"),
+            _security_peer_registry(),
+            executor,
+            Mock(),
+            Mock(),
+            config=config,
+            security_audit=audit,
+        )
+    )
+
+    executor.execute_assigned_task.assert_not_awaited()
+    audit.record_unauthorized_rejected.assert_called_once()

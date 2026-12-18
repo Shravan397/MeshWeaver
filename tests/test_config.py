@@ -88,3 +88,43 @@ def test_ipv6_address_is_accepted() -> None:
 
     assert config.listen_host == "::1"
     assert config.bootstrap_peers == [("2001:db8::1", 9001)]
+
+
+def test_tls_peer_fingerprints_are_normalized_and_redacted() -> None:
+    fingerprint = "AB" * 32
+    config = NodeConfig(
+        tls_certfile="node.crt",
+        tls_keyfile="node.key",
+        tls_ca_file="ca.crt",
+        tls_peer_fingerprints={"worker": fingerprint},
+    )
+
+    assert config.tls_peer_fingerprints == {"worker": fingerprint.lower()}
+    safe_config = config.to_safe_dict()
+    assert safe_config["configured_tls_peer_ids"] == ["worker"]
+    assert fingerprint.lower() not in str(safe_config)
+
+
+@pytest.mark.parametrize("fingerprint", ["", "invalid", "GG" * 32])
+def test_invalid_tls_peer_fingerprint_is_rejected(fingerprint: str) -> None:
+    with pytest.raises(ValueError, match="tls_peer_fingerprints"):
+        NodeConfig(tls_peer_fingerprints={"worker": fingerprint})
+
+
+def test_tls_peer_fingerprints_must_be_unique_per_node_identity() -> None:
+    fingerprint = "ab" * 32
+    with pytest.raises(ValueError, match="unique"):
+        NodeConfig(
+            tls_certfile="node.crt",
+            tls_keyfile="node.key",
+            tls_ca_file="ca.crt",
+            tls_peer_fingerprints={
+                "worker-a": fingerprint,
+                "worker-b": fingerprint,
+            },
+        )
+
+
+def test_tls_peer_fingerprints_require_mutual_tls() -> None:
+    with pytest.raises(ValueError, match="require mutual TLS"):
+        NodeConfig(tls_peer_fingerprints={"worker": "ab" * 32})

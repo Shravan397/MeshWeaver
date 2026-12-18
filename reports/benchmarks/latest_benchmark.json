@@ -1,0 +1,82 @@
+{
+  "generated_at": "2026-12-18T15:41:56.037924+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python_version": "3.13.5",
+    "cpu_count": 12
+  },
+  "single_node_baseline": {
+    "nodes": 1,
+    "task_count": 20,
+    "total_wall_seconds": 0.2527,
+    "throughput_tasks_per_sec": 79.15,
+    "mean_execution_seconds": 0.01263,
+    "p95_execution_seconds": 0.014377
+  },
+  "cluster_runs": [
+    {
+      "nodes": 2,
+      "task_count": 12,
+      "startup_seconds": 0.1699,
+      "discovery_and_telemetry_seconds": 0.5424,
+      "dht_lookup_seconds": 0.0087,
+      "dht_peers_found": 1,
+      "mean_heartbeat_rtt_ms": 11.558,
+      "submission_seconds": 0.0023,
+      "burst_wall_seconds": 6.194,
+      "throughput_tasks_per_sec": 1.94,
+      "mean_e2e_latency_seconds": 3.3489,
+      "mean_worker_exec_seconds": 0.0115,
+      "distinct_workers_used": 1,
+      "worker_distribution": {
+        "bench-2-02": 12
+      }
+    },
+    {
+      "nodes": 5,
+      "task_count": 20,
+      "startup_seconds": 0.0534,
+      "discovery_and_telemetry_seconds": 0.5408,
+      "dht_lookup_seconds": 0.0337,
+      "dht_peers_found": 4,
+      "mean_heartbeat_rtt_ms": 56.137,
+      "submission_seconds": 0.0006,
+      "burst_wall_seconds": 10.2904,
+      "throughput_tasks_per_sec": 1.94,
+      "mean_e2e_latency_seconds": 5.414,
+      "mean_worker_exec_seconds": 0.0082,
+      "distinct_workers_used": 4,
+      "worker_distribution": {
+        "bench-5-02": 1,
+        "bench-5-03": 9,
+        "bench-5-04": 2,
+        "bench-5-05": 8
+      }
+    },
+    {
+      "nodes": 10,
+      "task_count": 30,
+      "startup_seconds": 0.0829,
+      "discovery_and_telemetry_seconds": 0.6394,
+      "dht_lookup_seconds": 0.207,
+      "dht_peers_found": 9,
+      "mean_heartbeat_rtt_ms": 139.198,
+      "submission_seconds": 0.0007,
+      "burst_wall_seconds": 18.2232,
+      "throughput_tasks_per_sec": 1.65,
+      "mean_e2e_latency_seconds": 9.3818,
+      "mean_worker_exec_seconds": 0.0283,
+      "distinct_workers_used": 8,
+      "worker_distribution": {
+        "bench-10-02": 11,
+        "bench-10-03": 7,
+        "bench-10-04": 1,
+        "bench-10-05": 2,
+        "bench-10-06": 1,
+        "bench-10-08": 3,
+        "bench-10-09": 2,
+        "bench-10-10": 3
+      }
+    }
+  ]
+}

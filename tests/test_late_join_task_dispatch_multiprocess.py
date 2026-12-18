@@ -197,16 +197,28 @@ def test_late_joining_submitter_dispatches_and_receives_remote_result() -> None:
             )[0]
             assert result_peer == assigned_peer
             assigned_output = (
-                bootstrap_output if assigned_peer in bootstrap_output else worker_output
+                bootstrap_output
+                if f"NODE  {assigned_peer}" in bootstrap_output
+                else worker_output
             )
-            assert task_id in assigned_output
+            expected_exec = (
+                f"Task execution started for task {task_id} on worker {assigned_peer}"
+            )
+            assert expected_exec in assigned_output
             assert f"TASK_RESULT accepted for task {task_id}" in submitter_output
             assert "2432902008176640000" in submitter_output
 
         finally:
             for process in processes:
                 if process.poll() is None:
-                    process.terminate()
+                    if os.name == "nt":
+                        subprocess.run(
+                            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                            check=False,
+                            capture_output=True,
+                        )
+                    else:
+                        process.terminate()
             for process in processes:
                 try:
                     process.wait(timeout=5.0)

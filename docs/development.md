@@ -2,9 +2,9 @@
 
 ## 1. Development principles
 
-MeshWeaver is developed as a small, modular Python project. Keep the core
-runtime dependency-free where practical, make optional capabilities explicit,
-and avoid adding infrastructure dependencies without a documented reason.
+MeshWeaver is developed as a small, modular Python project. Keep runtime
+dependencies explicit and avoid adding infrastructure dependencies without a
+documented reason.
 
 Engineering rules:
 
@@ -45,15 +45,14 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-The `mid-review` optional dependency group adds cloudpickle for remote
-serialized-callable tasks and the serialization demonstration:
+The base package requires `cloudpickle` for remote serialized-callable tasks.
+The `dev` extra adds pytest, Ruff, and `cryptography` for local TLS test
+certificate generation. The legacy `mid-review` extra also lists cloudpickle,
+but is not needed for installation:
 
 ```bat
-python -m pip install -e ".[dev,mid-review]"
+python -m pip install -e ".[dev]"
 ```
-
-The core project declares no mandatory third-party runtime dependencies.
-Optional demonstration dependencies must not become implicit core requirements.
 
 ## 3. Run the checks
 
@@ -61,7 +60,9 @@ From the repository root with the virtual environment activated:
 
 ```bat
 ruff check .
+ruff format --check .
 python -m pytest -q
+python -m compileall -q src tests scripts
 git diff --check
 git status --short
 ```
@@ -83,8 +84,10 @@ Start another node in a separate terminal and bootstrap it against the first:
 python -m meshweaver --host 127.0.0.1 --port 9001 --peer-host 127.0.0.1 --peer-port 9000 --ping
 ```
 
-The current runtime uses UDP for peer communication. See
-[Operations Guide](OPERATIONS_GUIDE.md) for additional operational details.
+UDP carries discovery, heartbeat, DHT, and resource updates. Task assignments
+and results prefer framed TCP when the peer advertises a TCP endpoint, with UDP
+fallback when that endpoint is unavailable. See the [Operations Guide](OPERATIONS_GUIDE.md)
+for current operational details.
 
 ## 5. Team Git workflow
 
@@ -120,7 +123,7 @@ The current test suite is flat under `tests/`. Unit, integration and system
 subdirectories may be introduced later, once pytest discovery and CI paths are
 updated together.
 
-Dedicated TCP transport, a separate resource-gossip module, DHT storage,
-security modules are planned architectural extensions, not
-existing implementations. Add them only with a defined interface, working
-implementation and tests.
+The current source includes dedicated TCP and UDP transports, resource gossip,
+DHT routing/storage, and security modules. Consult the root
+[Architecture Guide](../ARCHITECTURE.md) for the current module map rather than
+treating old planning notes as the implemented design.
