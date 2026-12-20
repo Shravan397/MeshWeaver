@@ -1,4 +1,3 @@
-
 """Tests for the asynchronous task queue."""
 
 import asyncio

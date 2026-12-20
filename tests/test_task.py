@@ -1,4 +1,3 @@
-
 """Tests for the task model and status lifecycle."""
 
 import pytest

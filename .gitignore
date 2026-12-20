@@ -22,3 +22,9 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+
+# Local development TLS certificates and private keys
+certs/
+*.key
+*.pem
+.meshweaver-peer-keys.json

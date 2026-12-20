@@ -1,12 +1,13 @@
-
 """Tests for the MeshWeaver asynchronous UDP transport."""
 
 import asyncio
 import logging
+import socket
 from unittest.mock import Mock
 
 from meshweaver.network.udp import (
     MeshWeaverUDPProtocol,
+    _create_udp_socket,
     start_udp_listener,
 )
 
@@ -144,6 +145,57 @@ def test_start_udp_listener() -> None:
     asyncio.run(run_test())
 
 
+def test_windows_udp_reset_setting_precedes_socket_bind_and_registration(
+    monkeypatch,
+) -> None:
+    events = []
+
+    class FakeSocket:
+        def setblocking(self, enabled):
+            events.append(("setblocking", enabled))
+
+        def ioctl(self, command, enabled):
+            events.append(("ioctl", command, enabled))
+
+        def bind(self, address):
+            events.append(("bind", address))
+
+        def close(self):
+            events.append(("close",))
+
+    fake_socket = FakeSocket()
+
+    async def run_test() -> None:
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(socket, "SIO_UDP_CONNRESET", 0x9800000C, raising=False)
+        monkeypatch.setattr(socket, "socket", lambda *args: fake_socket)
+
+        async def fake_getaddrinfo(host, port, *, type):
+            assert (host, port, type) == ("127.0.0.1", 5000, socket.SOCK_DGRAM)
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_DGRAM,
+                    0,
+                    "",
+                    ("127.0.0.1", 5000),
+                )
+            ]
+
+        monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+
+        result = await _create_udp_socket("127.0.0.1", 5000)
+
+        assert result is fake_socket
+        assert events == [
+            ("setblocking", False),
+            ("ioctl", socket.SIO_UDP_CONNRESET, False),
+            ("bind", ("127.0.0.1", 5000)),
+        ]
+
+    asyncio.run(run_test())
+
+
 def test_udp_listener_receives_real_datagram() -> None:
     async def run_test() -> None:
         received_messages = []
@@ -155,13 +207,6 @@ def test_udp_listener_receives_real_datagram() -> None:
 
         listener_transport, protocol = await start_udp_listener(
             host="127.0.0.1",
-
-
-
-
-
-
-            
             port=0,
             message_handler=handler,
         )

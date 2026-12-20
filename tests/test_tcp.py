@@ -1,4 +1,3 @@
-
 """Tests for the MeshWeaver asynchronous TCP transport."""
 
 import asyncio
@@ -40,14 +39,10 @@ def test_tcp_server_receives_and_replies():
                 writer.write(struct.pack("!I", len(data)) + data)
                 await writer.drain()
 
-                header = await asyncio.wait_for(
-                    reader.readexactly(4), timeout=2
-                )
+                header = await asyncio.wait_for(reader.readexactly(4), timeout=2)
                 size = struct.unpack("!I", header)[0]
                 response = decode_message(
-                    await asyncio.wait_for(
-                        reader.readexactly(size), timeout=2
-                    )
+                    await asyncio.wait_for(reader.readexactly(size), timeout=2)
                 )
 
                 assert response.message_id == message.message_id
@@ -89,13 +84,9 @@ def test_tcp_server_handles_multiple_messages_on_one_connection():
 
                 responses = []
                 for _ in messages:
-                    header = await asyncio.wait_for(
-                        reader.readexactly(4), timeout=2
-                    )
+                    header = await asyncio.wait_for(reader.readexactly(4), timeout=2)
                     size = struct.unpack("!I", header)[0]
-                    data = await asyncio.wait_for(
-                        reader.readexactly(size), timeout=2
-                    )
+                    data = await asyncio.wait_for(reader.readexactly(size), timeout=2)
                     responses.append(decode_message(data))
 
                 assert received == [message.message_id for message in messages]
@@ -136,14 +127,10 @@ def test_tcp_server_handles_concurrent_clients():
                 writer.write(struct.pack("!I", len(data)) + data)
                 await writer.drain()
 
-                header = await asyncio.wait_for(
-                    reader.readexactly(4), timeout=2
-                )
+                header = await asyncio.wait_for(reader.readexactly(4), timeout=2)
                 size = struct.unpack("!I", header)[0]
                 response = decode_message(
-                    await asyncio.wait_for(
-                        reader.readexactly(size), timeout=2
-                    )
+                    await asyncio.wait_for(reader.readexactly(size), timeout=2)
                 )
 
                 assert response.sender_id == sender_id

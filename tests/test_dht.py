@@ -1026,6 +1026,7 @@ def test_network_failure_and_unsolicited_nodes_edge_cases() -> None:
 
     asyncio.run(scenario())
 
+
 def test_sync_from_registry_deduplicates_active_endpoint_records() -> None:
     """Keep the newest ACTIVE peer when multiple IDs share one endpoint."""
     registry = PeerRegistry()
@@ -1050,9 +1051,7 @@ def test_sync_from_registry_deduplicates_active_endpoint_records() -> None:
     dht.sync_from_registry()
 
     active_registry_peers = [
-        peer
-        for peer in registry.get_all_peers()
-        if peer.status == PeerStatus.ACTIVE
+        peer for peer in registry.get_all_peers() if peer.status == PeerStatus.ACTIVE
     ]
     routing_peers = dht.routing_table.get_all_peers()
 
@@ -1063,15 +1062,12 @@ def test_sync_from_registry_deduplicates_active_endpoint_records() -> None:
     dht.sync_from_registry()
 
     active_registry_peers = [
-        peer
-        for peer in registry.get_all_peers()
-        if peer.status == PeerStatus.ACTIVE
+        peer for peer in registry.get_all_peers() if peer.status == PeerStatus.ACTIVE
     ]
     routing_peers = dht.routing_table.get_all_peers()
 
     assert [peer.node_id for peer in active_registry_peers] == ["peer-newer"]
     assert [peer.node_id for peer in routing_peers] == ["peer-newer"]
-
 
 
 def test_register_or_update_peer_preserves_tcp_port_in_registry() -> None:

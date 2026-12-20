@@ -1,4 +1,3 @@
-
 """Standard-library CPU and RAM monitoring for MeshWeaver."""
 
 from __future__ import annotations
@@ -69,17 +68,13 @@ class ResourceMonitor:
         if not 0 <= available_bytes <= total_bytes:
             raise ResourceMonitorError("Invalid available RAM value")
 
-        ram_percent = (
-            (total_bytes - available_bytes) / total_bytes
-        ) * 100
+        ram_percent = ((total_bytes - available_bytes) / total_bytes) * 100
 
         return ResourceSnapshot(
             cpu_percent=round(cpu_percent, 2),
             ram_percent=round(ram_percent, 2),
             ram_total_mb=round(total_bytes / self._BYTES_PER_MB, 2),
-            ram_available_mb=round(
-                available_bytes / self._BYTES_PER_MB, 2
-            ),
+            ram_available_mb=round(available_bytes / self._BYTES_PER_MB, 2),
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
@@ -116,9 +111,7 @@ class ResourceMonitor:
         if system == "Windows":
             return ResourceMonitor._read_windows_cpu_times()
 
-        raise ResourceMonitorError(
-            f"CPU monitoring is not supported on {system}"
-        )
+        raise ResourceMonitorError(f"CPU monitoring is not supported on {system}")
 
     @staticmethod
     def _read_linux_cpu_times() -> tuple[int, int]:
@@ -128,16 +121,12 @@ class ResourceMonitor:
                 first_line = cpu_file.readline().split()
 
             if not first_line or first_line[0] != "cpu":
-                raise ResourceMonitorError(
-                    "Could not read Linux CPU counters"
-                )
+                raise ResourceMonitorError("Could not read Linux CPU counters")
 
             values = [int(value) for value in first_line[1:]]
 
             if len(values) < 4:
-                raise ResourceMonitorError(
-                    "Linux CPU counters are incomplete"
-                )
+                raise ResourceMonitorError("Linux CPU counters are incomplete")
 
             idle = values[3]
             if len(values) > 4:
@@ -150,9 +139,7 @@ class ResourceMonitor:
             return idle, total
 
         except (OSError, ValueError) as exc:
-            raise ResourceMonitorError(
-                "Failed to read Linux CPU counters"
-            ) from exc
+            raise ResourceMonitorError("Failed to read Linux CPU counters") from exc
 
     @staticmethod
     def _read_windows_cpu_times() -> tuple[int, int]:
@@ -177,20 +164,13 @@ class ResourceMonitor:
             )
 
             if not success:
-                raise ResourceMonitorError(
-                    "Windows GetSystemTimes call failed"
-                )
+                raise ResourceMonitorError("Windows GetSystemTimes call failed")
 
         except (AttributeError, OSError) as exc:
-            raise ResourceMonitorError(
-                "Could not access Windows CPU counters"
-            ) from exc
+            raise ResourceMonitorError("Could not access Windows CPU counters") from exc
 
         def to_integer(value: FileTime) -> int:
-            return (
-                (value.dwHighDateTime << 32)
-                | value.dwLowDateTime
-            )
+            return (value.dwHighDateTime << 32) | value.dwLowDateTime
 
         idle_value = to_integer(idle)
         total_value = to_integer(kernel) + to_integer(user)
@@ -208,9 +188,7 @@ class ResourceMonitor:
         if system == "Windows":
             return ResourceMonitor._read_windows_memory()
 
-        raise ResourceMonitorError(
-            f"RAM monitoring is not supported on {system}"
-        )
+        raise ResourceMonitorError(f"RAM monitoring is not supported on {system}")
 
     @staticmethod
     def _read_linux_memory() -> tuple[int, int]:
@@ -232,9 +210,7 @@ class ResourceMonitor:
             return total, available
 
         except (OSError, KeyError, ValueError) as exc:
-            raise ResourceMonitorError(
-                "Failed to read Linux RAM information"
-            ) from exc
+            raise ResourceMonitorError("Failed to read Linux RAM information") from exc
 
     @staticmethod
     def _read_windows_memory() -> tuple[int, int]:
@@ -261,9 +237,7 @@ class ResourceMonitor:
             success = kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
 
             if not success:
-                raise ResourceMonitorError(
-                    "Windows GlobalMemoryStatusEx call failed"
-                )
+                raise ResourceMonitorError("Windows GlobalMemoryStatusEx call failed")
 
         except (AttributeError, OSError) as exc:
             raise ResourceMonitorError(

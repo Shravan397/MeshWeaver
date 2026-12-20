@@ -118,6 +118,7 @@ def test_completed_task_remains_retrievable() -> None:
 
     asyncio.run(run_test())
 
+
 def test_queue_instances_do_not_share_state() -> None:
     async def run_test() -> None:
         queue_one = TaskQueue()
@@ -131,6 +132,7 @@ def test_queue_instances_do_not_share_state() -> None:
         assert queue_two.get_task(task.task_id) is None
 
     asyncio.run(run_test())
+
 
 def test_enqueue_rejects_empty_task_id() -> None:
     async def run_test() -> None:
@@ -149,33 +151,23 @@ def test_enqueue_rejects_empty_task_id() -> None:
 
     asyncio.run(run_test())
 
+
 def test_concurrent_enqueue_and_dequeue_preserve_tasks() -> None:
     async def run_test() -> None:
         queue = TaskQueue()
-        tasks = [
-            Task("compute", {"value": number})
-            for number in range(20)
-        ]
+        tasks = [Task("compute", {"value": number}) for number in range(20)]
 
-        await asyncio.gather(
-            *(queue.enqueue(task) for task in tasks)
-        )
+        await asyncio.gather(*(queue.enqueue(task) for task in tasks))
 
         assert queue.size() == 20
 
-        results = await asyncio.gather(
-            *(queue.dequeue() for _ in tasks)
-        )
+        results = await asyncio.gather(*(queue.dequeue() for _ in tasks))
 
-        returned_ids = [
-            task.task_id for task in results if task is not None
-        ]
+        returned_ids = [task.task_id for task in results if task is not None]
 
         assert len(returned_ids) == 20
         assert len(set(returned_ids)) == 20
-        assert set(returned_ids) == {
-            task.task_id for task in tasks
-        }
+        assert set(returned_ids) == {task.task_id for task in tasks}
         assert queue.size() == 0
 
     asyncio.run(run_test())
@@ -195,6 +187,7 @@ def test_requeue_dequeued_pending_task() -> None:
         assert await queue.dequeue() is task
 
     asyncio.run(run_test())
+
 
 def test_requeue_rejects_unregistered_task() -> None:
     async def run_test() -> None:
@@ -283,4 +276,3 @@ def test_concurrent_duplicate_enqueue_allows_only_one_success() -> None:
         assert queue.size() == 1
 
     asyncio.run(run_test())
-

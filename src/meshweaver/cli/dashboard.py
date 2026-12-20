@@ -1,4 +1,3 @@
-
 """Modern, dependency-free live terminal dashboard for MeshWeaver."""
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
 CYAN = "\033[36m"
+BLUE = "\033[34m"
 GREEN = "\033[32m"
 YELLOW = "\033[33m"
 RED = "\033[31m"
@@ -104,8 +104,11 @@ def _status(value: Any, color: bool = False) -> str:
     """Format a status with an optional color."""
     status = _display(value).upper()
 
-    if status in {"ACTIVE", "COMPLETED", "RUNNING", "RUNNING"}:
+    if status in {"ACTIVE", "COMPLETED"}:
         return _paint(status, GREEN, color)
+
+    if status == "RUNNING":
+        return _paint(status, BLUE, color)
 
     if status in {"PENDING", "INACTIVE"}:
         return _paint(status, YELLOW, color)
@@ -172,15 +175,12 @@ def render_dashboard(
     tcp_server: Any,
     recent_events: Iterable[str] | None = None,
     color: bool = False,
+    started_at: float | None = None,
 ) -> str:
     """Build a compact dashboard from the current runtime objects."""
     peers = peer_registry.get_all_peers()
 
-    active_peers = [
-        peer
-        for peer in peers
-        if _display(peer.status).upper() == "ACTIVE"
-    ]
+    active_peers = [peer for peer in peers if _display(peer.status).upper() == "ACTIVE"]
 
     inactive_peers = len(peers) - len(active_peers)
 
@@ -219,9 +219,7 @@ def render_dashboard(
     if udp_address:
         udp_text = f"{udp_address[0]}:{udp_address[1]}"
     else:
-        udp_text = (
-            f"{config.listen_host}:{config.listen_port}"
-        )
+        udp_text = f"{config.listen_host}:{config.listen_port}"
 
     tcp_address = getattr(tcp_server, "address", None)
 
@@ -231,6 +229,13 @@ def render_dashboard(
         tcp_text = "Not available"
 
     now = time.strftime("%H:%M:%S")
+    role = _display(getattr(config, "role", "worker")).upper()
+    uptime = "N/A"
+    if started_at is not None:
+        uptime_seconds = max(0.0, time.time() - started_at)
+        hours, remainder = divmod(int(uptime_seconds), 3600)
+        minutes, seconds = divmod(remainder, 60)
+        uptime = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
     lines = [
         _paint(
@@ -243,8 +248,9 @@ def render_dashboard(
             BOLD,
             color,
         ),
-        f"  {now}  |  NODE RUNNING  |  Refresh: 1s  |  CTRL+C to stop",
+        f"  {now}  |  NODE RUNNING  |  UPTIME {uptime}  |  Refresh: 1s",
         "=" * WIDTH,
+        f"  {_paint(role + ' NODE', CYAN, color):<{WIDTH - 3}}",
         f"  NODE  {_short(node_id, 34)}",
         f"  UDP   {udp_text:<42} TCP   {tcp_text}",
         "-" * WIDTH,
@@ -268,8 +274,7 @@ def render_dashboard(
             f"       RAM  {_meter(local_ram)}  {_percent(local_ram):>7}"
         ),
         (
-            f"  Memory: "
-            f"{ram_available:.1f} MB available / {ram_total:.1f} MB total"
+            f"  Memory: {ram_available:.1f} MB available / {ram_total:.1f} MB total"
             if ram_available is not None and ram_total is not None
             else "  Memory: N/A"
         ),
@@ -297,25 +302,31 @@ def render_dashboard(
             )
 
         if len(peers) > MAX_PEER_ROWS:
-            lines.append(
-                f"  ... {len(peers) - MAX_PEER_ROWS} more peers"
-            )
+            lines.append(f"  ... {len(peers) - MAX_PEER_ROWS} more peers")
     else:
         lines.append("  No peers discovered yet.")
 
-    lines.extend([
-        "",
-        _section("TASK EXECUTION"),
-        (
-            f"  {'TASK ID':<14} {'TYPE':<16} {'STATUS':<12} "
-            f"{'WORKER':<18} {'TRY':>4}  {'RESULT':<20}"
-        ),
-    ])
+    lines.extend(
+        [
+            "",
+            _section("TASK EXECUTION"),
+            (
+                f"  {'TASK ID':<14} {'TYPE':<16} {'STATUS':<12} "
+                f"{'WORKER':<18} {'TRY':>4}  {'RESULT':<20}"
+            ),
+        ]
+    )
 
     if tasks:
         for task in tasks[-MAX_TASK_ROWS:]:
             task_id = str(task.task_id)
-            worker = assigned_peers.get(task_id, "-")
+            worker = assigned_peers.get(task_id)
+            if worker is None:
+                get_result = getattr(task_executor, "get_result", None)
+                result = get_result(task_id) if callable(get_result) else None
+                worker = (
+                    result.get("worker_id", "-") if isinstance(result, dict) else "-"
+                )
             attempt = attempts.get(task_id, 0)
 
             task_status = _status(task.status, color)
@@ -331,21 +342,18 @@ def render_dashboard(
             )
 
         if len(tasks) > MAX_TASK_ROWS:
-            lines.append(
-                f"  Showing latest {MAX_TASK_ROWS} of {len(tasks)} tasks."
-            )
+            lines.append(f"  Showing latest {MAX_TASK_ROWS} of {len(tasks)} tasks.")
     else:
         lines.append("  No tasks submitted to this node yet.")
 
-    lines.extend([
-        "",
-        _section("RECENT EVENTS"),
-    ])
+    lines.extend(
+        [
+            "",
+            _section("RECENT EVENTS"),
+        ]
+    )
 
-    events = [
-        _recent_event_text(event)
-        for event in (recent_events or [])
-    ]
+    events = [_recent_event_text(event) for event in (recent_events or [])]
 
     if events:
         for event in events[-MAX_EVENT_ROWS:]:
@@ -353,11 +361,13 @@ def render_dashboard(
     else:
         lines.append("  Waiting for network and task activity...")
 
-    lines.extend([
-        "",
-        "=" * WIDTH,
-        "  MeshWeaver  |  Distributed computing, connected.",
-    ])
+    lines.extend(
+        [
+            "",
+            "=" * WIDTH,
+            "  MeshWeaver  |  Distributed computing, connected.",
+        ]
+    )
 
     return "\n".join(lines)
 
@@ -383,10 +393,7 @@ class _RecentEventHandler(logging.Handler):
             message = record.getMessage()
             lowered = message.lower()
 
-            if any(
-                ignored in lowered
-                for ignored in self._IGNORED_MESSAGES
-            ):
+            if any(ignored in lowered for ignored in self._IGNORED_MESSAGES):
                 return
 
             timestamp = time.strftime(
@@ -394,10 +401,7 @@ class _RecentEventHandler(logging.Handler):
                 time.localtime(record.created),
             )
 
-            event = (
-                f"{timestamp}  {record.levelname:<7} "
-                f"{message}"
-            )
+            event = f"{timestamp}  {record.levelname:<7} {message}"
 
             if record.exc_info:
                 event += " (exception)"
@@ -483,19 +487,14 @@ async def run_dashboard(
     udp_address: tuple[str, int] | None,
     tcp_server: Any,
     refresh_interval: float = 1.0,
+    started_at: float | None = None,
 ) -> None:
     """Run the dashboard without blocking the asyncio event loop."""
     stdout = sys.stdout
 
-    is_interactive = bool(
-        getattr(stdout, "isatty", lambda: False)()
-    )
+    is_interactive = bool(getattr(stdout, "isatty", lambda: False)())
 
-    console_state = (
-        _enable_windows_virtual_terminal(stdout)
-        if is_interactive
-        else None
-    )
+    console_state = _enable_windows_virtual_terminal(stdout) if is_interactive else None
 
     events: deque[str] = deque(maxlen=MAX_EVENT_ROWS)
 
@@ -534,17 +533,21 @@ async def run_dashboard(
                     tcp_server=tcp_server,
                     recent_events=events,
                     color=is_interactive,
+                    started_at=started_at,
                 )
 
-                if is_interactive:
-                    if sys.platform == "win32":
-                        os.system("cls")
-                    else:
-                        stdout.write("\033[H\033[2J")
+                def write_dashboard() -> None:
+                    if is_interactive:
+                        if sys.platform == "win32":
+                            os.system("cls")
+                        else:
+                            stdout.write("\033[H\033[2J")
 
-                stdout.write(dashboard)
-                stdout.write("\n")
-                stdout.flush()
+                    stdout.write(dashboard)
+                    stdout.write("\n")
+                    stdout.flush()
+
+                await asyncio.to_thread(write_dashboard)
 
             except Exception as exc:
                 error_event = (

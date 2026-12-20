@@ -1,4 +1,3 @@
-
 """Unit and two-node UDP integration tests for TaskExecutor."""
 
 from __future__ import annotations
@@ -17,13 +16,93 @@ from meshweaver.network.protocol import (
     encode_message,
 )
 from meshweaver.network.udp import start_udp_listener
-from meshweaver.tasks.executor import TaskExecutor
+from meshweaver.tasks.executor import TaskExecutor, execute_serialized_task
 from meshweaver.tasks.serializer import (
+    decode_base64,
+    deserialize_result,
     encode_base64,
     generate_result_hash,
+    generate_task_hash,
     serialize_result,
+    serialize_task,
 )
 from meshweaver.tasks.task import TaskStatus
+
+
+def test_default_handlers_support_demonstration_workloads() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor("node-1", DummyTransport(), PeerRegistry())
+
+        factorial = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "factorial-1",
+                    "task_type": "factorial",
+                    "payload": {"number": 6},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        prime = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "prime-1",
+                    "task_type": "prime",
+                    "payload": {"number": 29},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        primes = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "primes-1",
+                    "task_type": "primes_up_to",
+                    "payload": {"limit": 20},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        compute = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "compute-1",
+                    "task_type": "bounded_compute",
+                    "payload": {"start": 1, "end": 100},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        delay = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "delay-1",
+                    "task_type": "delay",
+                    "payload": {"seconds": 0.01},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+
+        assert factorial.payload["output"] == {"factorial": 720}
+        assert prime.payload["output"] == {"number": 29, "is_prime": True}
+        assert primes.payload["output"]["count"] == 8
+        assert primes.payload["output"]["primes"] == [2, 3, 5, 7, 11, 13, 17, 19]
+        assert compute.payload["status"] == "COMPLETED"
+        assert delay.payload["output"] == {"slept_seconds": 0.01}
+        assert delay.payload["execution_duration_seconds"] >= 0.01
+
+    asyncio.run(run_test())
 
 
 class DummyTransport:
@@ -86,9 +165,280 @@ def test_dispatch_selects_lowest_cpu_peer_and_completes_on_result() -> None:
         assert executor.handle_result_message(result_msg) is True
         assert task.status == TaskStatus.COMPLETED
         assert executor.get_result(task.task_id)["output"] == {"sum": 60}
+        assert executor.get_result(task.task_id)["worker_id"] == "node-idle"
 
         # A duplicate result must not complete or overwrite the task again.
         assert executor.handle_result_message(result_msg) is False
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_selects_worker_using_weighted_resource_score() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "worker-low-cpu-low-memory",
+            "127.0.0.1",
+            9101,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=5.0,
+            ram_percent=90.0,
+            ram_total_mb=1000.0,
+            ram_available_mb=50.0,
+        )
+        registry.register_peer(
+            "worker-higher-cpu-more-memory",
+            "127.0.0.1",
+            9102,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=25.0,
+            ram_percent=10.0,
+            ram_total_mb=10000.0,
+            ram_available_mb=9000.0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("echo", {"message": "weighted"})
+
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "worker-higher-cpu-more-memory"
+        decision = executor.scheduler_decisions[0]
+        assert decision["selected_worker_id"] == dispatched[1]
+        assert decision["selected_score"] is not None
+        scores = {score["node_id"]: score for score in decision["worker_scores"]}
+        assert (
+            scores["worker-low-cpu-low-memory"]["memory_availability_component"]
+            > scores["worker-higher-cpu-more-memory"]["memory_availability_component"]
+        )
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_accounts_for_worker_reported_active_tasks() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "worker-low-cpu-busy",
+            "127.0.0.1",
+            9101,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=5.0,
+            active_tasks=3,
+        )
+        registry.register_peer(
+            "worker-higher-cpu-idle",
+            "127.0.0.1",
+            9102,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=25.0,
+            active_tasks=0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("echo", {"message": "load"})
+
+        dispatched = await executor.dispatch_next()
+
+        assert dispatched is not None
+        assert dispatched[0] is task
+        assert dispatched[1] == "worker-higher-cpu-idle"
+
+    asyncio.run(run_test())
+
+
+def test_worker_rejects_assignment_when_concurrency_limit_is_reached() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+            config=NodeConfig(max_concurrent_tasks=1),
+        )
+
+        def assignment(task_id: str) -> Message:
+            return Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": task_id,
+                    "task_type": "delay",
+                    "payload": {"seconds": 0.2},
+                    "assignment_attempt": 1,
+                },
+            )
+
+        first_execution = asyncio.create_task(
+            executor.execute_assigned_task(assignment("task-running"))
+        )
+        for _ in range(20):
+            if executor.active_task_count == 1:
+                break
+            await asyncio.sleep(0.005)
+
+        assert executor.active_task_count == 1
+        rejected = await executor.execute_assigned_task(assignment("task-over-limit"))
+
+        assert rejected.payload["status"] == TaskStatus.FAILED.value
+        assert rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        assert executor.active_task_count == 1
+
+        serialized_rejected = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "serialized-over-limit",
+                    "task_type": "__serialized__",
+                    "payload": {},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        serialized_result = decode_base64(
+            serialized_rejected.payload["serialized_result"]
+        )
+        assert serialized_rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        assert serialized_rejected.payload["result_hash"] == generate_result_hash(
+            serialized_result
+        )
+        assert (
+            deserialize_result(serialized_result)["status"] == TaskStatus.FAILED.value
+        )
+
+        completed = await first_execution
+        assert completed.payload["status"] == TaskStatus.COMPLETED.value
+        assert executor.active_task_count == 0
+
+    asyncio.run(run_test())
+
+
+def test_worker_keeps_capacity_reserved_after_execution_cancellation() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+            config=NodeConfig(max_concurrent_tasks=1),
+        )
+        running = asyncio.create_task(
+            executor.execute_assigned_task(
+                Message(
+                    type=MessageType.TASK_ASSIGN,
+                    sender_id="node-coord",
+                    payload={
+                        "task_id": "cancelled-caller",
+                        "task_type": "delay",
+                        "payload": {"seconds": 0.2},
+                        "assignment_attempt": 1,
+                    },
+                )
+            )
+        )
+        for _ in range(20):
+            if executor.active_task_count == 1:
+                break
+            await asyncio.sleep(0.005)
+        assert executor.active_task_count == 1
+
+        running.cancel()
+        try:
+            await running
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Execution coroutine should propagate cancellation")
+
+        assert executor.active_task_count == 1
+        rejected = await executor.execute_assigned_task(
+            Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload={
+                    "task_id": "still-over-limit",
+                    "task_type": "delay",
+                    "payload": {"seconds": 0.01},
+                    "assignment_attempt": 1,
+                },
+            )
+        )
+        assert rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        await asyncio.sleep(0.25)
+        assert executor.active_task_count == 0
+
+    asyncio.run(run_test())
+
+
+def test_worker_keeps_capacity_reserved_until_timed_out_thread_exits() -> None:
+    async def run_test() -> None:
+        executor = TaskExecutor(
+            "node-worker",
+            DummyTransport(),
+            PeerRegistry(),
+            config=NodeConfig(max_concurrent_tasks=1),
+        )
+
+        def assignment(task_id: str, timeout: float | None = None) -> Message:
+            payload = {
+                "task_id": task_id,
+                "task_type": "delay",
+                "payload": {"seconds": 0.2},
+                "assignment_attempt": 1,
+            }
+            if timeout is not None:
+                payload["timeout_seconds"] = timeout
+            return Message(
+                type=MessageType.TASK_ASSIGN,
+                sender_id="node-coord",
+                payload=payload,
+            )
+
+        timed_out = await executor.execute_assigned_task(
+            assignment("timed-out-task", timeout=0.02)
+        )
+        assert timed_out.payload["status"] == TaskStatus.FAILED.value
+        assert executor.active_task_count == 1
+
+        rejected = await executor.execute_assigned_task(assignment("task-over-limit"))
+        assert rejected.payload["error_code"] == "WORKER_AT_CAPACITY"
+        assert executor.active_task_count == 1
+
+        await asyncio.sleep(0.25)
+        assert executor.active_task_count == 0
+
+    asyncio.run(run_test())
+
+
+def test_cancel_task_does_not_claim_to_cancel_an_assigned_task() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9103,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("echo", {"message": "remote"})
+        dispatched = await executor.dispatch_next()
+        assert dispatched is not None
+
+        assert executor.cancel_task(task.task_id) is False
+        assert task.status == TaskStatus.RUNNING
+
+        result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"message": "remote"},
+            },
+        )
+        assert executor.handle_result_message(result) is True
+        assert task.status == TaskStatus.COMPLETED
 
     asyncio.run(run_test())
 
@@ -121,6 +471,92 @@ def test_requeue_orphaned_tasks_preserves_id_and_is_idempotent() -> None:
         # Calling recovery again must not add the same task twice.
         assert await executor.requeue_orphaned_tasks() == []
         assert executor.task_queue.size() == 1
+
+    asyncio.run(run_test())
+
+
+def test_dispatch_load_balances_concurrent_tasks_across_workers() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        for node_id, port in (
+            ("node-a", 9115),
+            ("node-b", 9116),
+            ("node-c", 9117),
+        ):
+            registry.register_peer(
+                node_id,
+                "127.0.0.1",
+                port,
+                status=PeerStatus.ACTIVE,
+                cpu_percent=10.0,
+            )
+
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        tasks = [
+            await executor.submit_task("sum", {"numbers": [value]})
+            for value in (1, 2, 3)
+        ]
+
+        assigned_workers = []
+        for task in tasks:
+            dispatched = await executor.dispatch_next()
+            assert dispatched is not None
+            assert dispatched[0] is task
+            assigned_workers.append(dispatched[1])
+
+        assert len(set(assigned_workers)) == 3
+
+    asyncio.run(run_test())
+
+
+def test_assignment_timeout_retries_on_another_worker_and_rejects_late_result() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-a",
+            "127.0.0.1",
+            9118,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=1.0,
+        )
+        registry.register_peer(
+            "node-b",
+            "127.0.0.1",
+            9119,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=20.0,
+        )
+        executor = TaskExecutor(
+            "node-coord",
+            DummyTransport(),
+            registry,
+            config=NodeConfig(task_result_timeout_seconds=0.01),
+        )
+
+        task = await executor.submit_task("sum", {"numbers": [10, 20, 30]})
+        first_dispatch = await executor.dispatch_next()
+        assert first_dispatch is not None
+        assert first_dispatch[1] == "node-a"
+
+        await asyncio.sleep(0.02)
+        assert await executor.requeue_orphaned_tasks() == [task.task_id]
+
+        second_dispatch = await executor.dispatch_next()
+        assert second_dispatch is not None
+        assert second_dispatch[1] == "node-b"
+
+        late_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-a",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"sum": 60},
+            },
+        )
+        assert executor.handle_result_message(late_result) is False
+        assert task.status == TaskStatus.RUNNING
 
     asyncio.run(run_test())
 
@@ -186,6 +622,38 @@ def test_rejects_result_from_wrong_peer() -> None:
         assert executor.handle_result_message(wrong_result) is False
         assert task.status == TaskStatus.RUNNING
         assert executor.get_result(task.task_id) is None
+
+    asyncio.run(run_test())
+
+
+def test_rejects_invalid_worker_execution_duration() -> None:
+    async def run_test() -> None:
+        registry = PeerRegistry()
+        registry.register_peer(
+            "node-worker",
+            "127.0.0.1",
+            9120,
+            status=PeerStatus.ACTIVE,
+            cpu_percent=10.0,
+        )
+        executor = TaskExecutor("node-coord", DummyTransport(), registry)
+        task = await executor.submit_task("sum", {"numbers": [1, 2]})
+        await executor.dispatch_next()
+
+        invalid_result = Message(
+            type=MessageType.TASK_RESULT,
+            sender_id="node-worker",
+            payload={
+                "task_id": task.task_id,
+                "assignment_attempt": 1,
+                "status": TaskStatus.COMPLETED.value,
+                "output": {"sum": 3},
+                "execution_duration_seconds": -1,
+            },
+        )
+
+        assert executor.handle_result_message(invalid_result) is False
+        assert task.status == TaskStatus.RUNNING
 
     asyncio.run(run_test())
 
@@ -300,6 +768,31 @@ def test_execute_assigned_task_handles_errors_and_async_handlers() -> None:
         assert bad_reply.payload["status"] == TaskStatus.FAILED.value
         assert "Unsupported task_type" in bad_reply.payload["error"]
         assert bad_reply.payload["assignment_attempt"] == 1
+
+    asyncio.run(run_test())
+
+
+def test_serialized_sync_callable_does_not_block_event_loop() -> None:
+    async def run_test() -> None:
+        def slow_task() -> int:
+            time.sleep(0.25)
+            return 42
+
+        serialized_data = serialize_task(slow_task)
+        task = asyncio.create_task(
+            execute_serialized_task(
+                serialized_data,
+                generate_task_hash(serialized_data),
+            )
+        )
+
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await asyncio.sleep(0.01)
+
+        assert loop.time() - started < 0.1
+        result = deserialize_result(await task)
+        assert result == {"status": TaskStatus.COMPLETED.value, "result": 42}
 
     asyncio.run(run_test())
 
@@ -422,6 +915,8 @@ def test_dispatch_uses_configured_heartbeat_timeout() -> None:
         assert task.status == TaskStatus.RUNNING
 
     asyncio.run(run_test())
+
+
 def test_execute_assigned_task_rejects_invalid_payload() -> None:
     async def run_test() -> None:
         registry = PeerRegistry()
@@ -463,6 +958,11 @@ def test_serialized_task_assignment_and_result_flow() -> None:
             "node-coord",
             coordinator_transport,
             registry,
+            config=NodeConfig(
+                peer_signing_keys={
+                    "node-worker": "meshweaver-executor-test-shared-key-32-bytes"
+                }
+            ),
         )
         worker = TaskExecutor(
             "node-worker",
@@ -474,9 +974,7 @@ def test_serialized_task_assignment_and_result_flow() -> None:
             return a + b
 
         # Step 1: Submit a serialized task.
-        task = await coordinator.submit_serialized_task(
-            add_numbers, 20, 22
-        )
+        task = await coordinator.submit_serialized_task(add_numbers, 20, 22)
 
         assert task.status == TaskStatus.PENDING
         assert task.task_type == "__serialized__"
@@ -488,22 +986,16 @@ def test_serialized_task_assignment_and_result_flow() -> None:
         assert dispatched[0] is task
         assert dispatched[1] == "node-worker"
 
-        assign_message = decode_message(
-            coordinator_transport.sent[0][0]
-        )
+        assign_message = decode_message(coordinator_transport.sent[0][0])
 
         assert assign_message.type == MessageType.TASK_ASSIGN
         assert assign_message.payload["task_id"] == task.task_id
 
         # Step 3: Worker executes the serialized task.
-        result_message = await worker.execute_assigned_task(
-            assign_message
-        )
+        result_message = await worker.execute_assigned_task(assign_message)
 
         assert result_message.type == MessageType.TASK_RESULT
-        assert result_message.payload["status"] == (
-            TaskStatus.COMPLETED.value
-        )
+        assert result_message.payload["status"] == (TaskStatus.COMPLETED.value)
         assert "serialized_result" in result_message.payload
         assert "result_hash" in result_message.payload
 
@@ -519,7 +1011,6 @@ def test_serialized_task_assignment_and_result_flow() -> None:
     asyncio.run(run_test())
 
 
-
 def test_serialized_task_propagates_remote_exception_to_coordinator() -> None:
     async def run_test() -> None:
         registry = PeerRegistry()
@@ -532,11 +1023,16 @@ def test_serialized_task_propagates_remote_exception_to_coordinator() -> None:
         )
 
         coordinator = TaskExecutor(
-            "node-coord", DummyTransport(), registry
+            "node-coord",
+            DummyTransport(),
+            registry,
+            config=NodeConfig(
+                peer_signing_keys={
+                    "node-worker": "meshweaver-executor-test-shared-key-32-bytes"
+                }
+            ),
         )
-        worker = TaskExecutor(
-            "node-worker", DummyTransport(), PeerRegistry()
-        )
+        worker = TaskExecutor("node-worker", DummyTransport(), PeerRegistry())
 
         def failing_task() -> None:
             raise ValueError("Remote calculation failed")
@@ -546,13 +1042,9 @@ def test_serialized_task_propagates_remote_exception_to_coordinator() -> None:
         dispatched = await coordinator.dispatch_next()
         assert dispatched is not None
 
-        assign_message = decode_message(
-            coordinator.transport.sent[0][0]
-        )
+        assign_message = decode_message(coordinator.transport.sent[0][0])
 
-        result_message = await worker.execute_assigned_task(
-            assign_message
-        )
+        result_message = await worker.execute_assigned_task(assign_message)
 
         assert result_message.payload["status"] == TaskStatus.FAILED.value
         assert result_message.payload["error"] == "Remote calculation failed"
@@ -567,7 +1059,6 @@ def test_serialized_task_propagates_remote_exception_to_coordinator() -> None:
         assert task.status == TaskStatus.FAILED
 
     asyncio.run(run_test())
-
 
 
 def test_serialized_task_rejects_invalid_result_hash() -> None:
@@ -586,6 +1077,11 @@ def test_serialized_task_rejects_invalid_result_hash() -> None:
             "node-coord",
             coordinator_transport,
             registry,
+            config=NodeConfig(
+                peer_signing_keys={
+                    "node-worker": "meshweaver-executor-test-shared-key-32-bytes"
+                }
+            ),
         )
         worker = TaskExecutor(
             "node-worker",
@@ -596,17 +1092,11 @@ def test_serialized_task_rejects_invalid_result_hash() -> None:
         async def add_numbers(a: int, b: int) -> int:
             return a + b
 
-        task = await coordinator.submit_serialized_task(
-            add_numbers, 10, 20
-        )
+        task = await coordinator.submit_serialized_task(add_numbers, 10, 20)
         await coordinator.dispatch_next()
 
-        assign_message = decode_message(
-            coordinator_transport.sent[0][0]
-        )
-        result_message = await worker.execute_assigned_task(
-            assign_message
-        )
+        assign_message = decode_message(coordinator_transport.sent[0][0])
+        result_message = await worker.execute_assigned_task(assign_message)
 
         result_message.payload["result_hash"] = "invalid-hash"
 
@@ -614,7 +1104,6 @@ def test_serialized_task_rejects_invalid_result_hash() -> None:
         assert task.status == TaskStatus.RUNNING
 
     asyncio.run(run_test())
-
 
 
 def test_serialized_task_rejects_malformed_result_structure() -> None:
@@ -633,6 +1122,11 @@ def test_serialized_task_rejects_malformed_result_structure() -> None:
             "node-coord",
             coordinator_transport,
             registry,
+            config=NodeConfig(
+                peer_signing_keys={
+                    "node-worker": "meshweaver-executor-test-shared-key-32-bytes"
+                }
+            ),
         )
         worker = TaskExecutor(
             "node-worker",
@@ -643,26 +1137,16 @@ def test_serialized_task_rejects_malformed_result_structure() -> None:
         async def add_numbers(a: int, b: int) -> int:
             return a + b
 
-        task = await coordinator.submit_serialized_task(
-            add_numbers, 10, 20
-        )
+        task = await coordinator.submit_serialized_task(add_numbers, 10, 20)
         await coordinator.dispatch_next()
 
-        assign_message = decode_message(
-            coordinator_transport.sent[0][0]
-        )
-        result_message = await worker.execute_assigned_task(
-            assign_message
-        )
+        assign_message = decode_message(coordinator_transport.sent[0][0])
+        result_message = await worker.execute_assigned_task(assign_message)
 
         # Replace the valid serialized result with a serialized list.
         malformed_result = serialize_result(["not", "a", "result", "dict"])
-        result_message.payload["serialized_result"] = encode_base64(
-            malformed_result
-        )
-        result_message.payload["result_hash"] = generate_result_hash(
-            malformed_result
-        )
+        result_message.payload["serialized_result"] = encode_base64(malformed_result)
+        result_message.payload["result_hash"] = generate_result_hash(malformed_result)
 
         assert coordinator.handle_result_message(result_message) is False
         assert task.status == TaskStatus.RUNNING
